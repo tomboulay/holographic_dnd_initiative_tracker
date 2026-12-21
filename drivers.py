@@ -96,6 +96,10 @@ class HoloDriver(ABC):
     async def close(self) -> None:
         pass
 
+    def rename_slug(self, renamed: dict[str, str], moved: dict[str, str]) -> None:
+        """Creatures whose files moved (old slug -> new slug, old path -> new path),
+        e.g. a character put in a campaign."""
+
     def _report(self, ok: bool, message: str) -> None:
         self.status = {"ok": ok, "message": message, "at": time.strftime("%H:%M:%S")}
         (log.error if ok is False else log.info)("[%s] %s", self.name, message)
@@ -729,6 +733,17 @@ class HoloscopeDriver(HoloDriver):
         for name in gone:
             del self.clip_map[name]
         if gone:
+            self._save_map()
+
+    def rename_slug(self, renamed: dict[str, str], moved: dict[str, str]) -> None:
+        """Keep the fan's copy of a clip whose file moved, rather than uploading it again."""
+        changed = False
+        for info in self.clip_map.values():
+            if info.get("slug") in renamed:
+                info["slug"] = renamed[info["slug"]]
+                info["path"] = moved.get(info.get("path", ""), info.get("path", ""))
+                changed = True
+        if changed:
             self._save_map()
 
     def fan_file_for(self, slug: str, source: dict[str, Any] | None = None) -> str | None:

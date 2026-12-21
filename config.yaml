@@ -19,6 +19,8 @@ thumbnail_workers: 2           # parallel ffmpeg thumbnail jobs (2 is right for 
 # ---------------------------------------------------------------------------
 default_display_mode: monitor  # monitor | fan (Hologram), until someone flips the switch
 hdmi_in_hologram: mirror      # the monitor during Hologram turns: off (black) | static (media/static clip) | mirror (the clip too)
+# hdmi_rotation: 90            # HDMI picture turned clockwise: 0 | 90 | 180 | 270 (90 = monitor in portrait).
+#                              # Usually set with ↻ Screen in the tracker's header instead (remembered).
 
 # ---------------------------------------------------------------------------
 # Upload tab

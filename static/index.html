@@ -59,6 +59,8 @@
   .panel-head .count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   .icon-btn { background: none; border: 1px solid transparent; border-radius: 6px; padding: 3px 7px; color: var(--muted); }
   .icon-btn:hover { border-color: var(--line); color: var(--text); }
+  #rotate { font-size: 12px; white-space: nowrap; }
+  #rotate.on { color: var(--active); border-color: rgba(242,193,78,.4); }
 
   /* ---------- search ---------- */
   .searchbar { position: relative; margin: 10px 12px 0; }
@@ -103,6 +105,26 @@
                background: rgba(0,0,0,.7); color: #fff; font-weight: 700; opacity: 0; transition: opacity .15s; }
   .card:hover .add, .card.highlight .add { opacity: 1; }
   @media (hover: none) { .card .add { opacity: 1; } }
+  .card .camp { position: absolute; top: 33px; right: 5px; width: 24px; height: 24px; border-radius: 50%; border: none;
+                background: rgba(0,0,0,.7); color: #fff; font-size: 11px; padding: 0; opacity: 0; transition: opacity .15s; }
+  .card:hover .camp, .card.highlight .camp { opacity: 1; }
+  @media (hover: none) { .card .camp { opacity: 1; } }
+
+  /* ---------- campaigns (character folders) ---------- */
+  .campaignbar { display: flex; align-items: center; gap: 8px; margin: 10px 12px 0; }
+  .campaignbar select { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line);
+                        background: var(--bg); color: var(--text); font: inherit; font-size: 13px; }
+  .menu { position: fixed; z-index: 50; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+          padding: 4px; min-width: 190px; max-width: 280px; max-height: 60vh; overflow-y: auto;
+          box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+  .menu .menu-title { font-size: 11px; color: var(--muted); padding: 5px 8px 4px; }
+  .menu button { display: block; width: 100%; text-align: left; background: none; border: none; color: var(--text);
+                 padding: 6px 8px 6px 22px; border-radius: 5px; font: inherit; font-size: 13px; position: relative;
+                 overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .menu button:hover { background: var(--panel-2); }
+  .menu button.on::before { content: "✓"; position: absolute; left: 7px; color: var(--active); }
+  .menu button:disabled { color: var(--muted); }
+  .menu hr { border: none; border-top: 1px solid var(--line); margin: 4px 0; }
 
   /* ---------- initiative ---------- */
   .now { display: flex; align-items: center; gap: 12px; padding: 12px; border-bottom: 1px solid var(--line); }
@@ -137,6 +159,15 @@
                color: var(--text); font: inherit; text-align: center; }
   .row .x { background: none; border: none; color: var(--muted); font-size: 18px; padding: 0 4px; }
   .row .x:hover { color: var(--monster); }
+  .row .kill { background: none; border: none; font-size: 15px; padding: 0 2px; opacity: .3; filter: grayscale(1);
+               transition: opacity .15s; }
+  .row .kill:hover { opacity: .8; }
+  .row.dead .kill { opacity: 1; filter: none; }
+  .row.dead .label { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--muted); }
+  .row.dead .mini { filter: grayscale(1) brightness(.5); }
+  .row.dead.monster { opacity: .55; }                 /* skipped: its turn never comes */
+  .row .dead-tag { font-size: 10px; font-weight: 700; letter-spacing: .5px; color: var(--muted);
+                   border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; white-space: nowrap; }
   .drop-marker { height: 3px; background: var(--active); border-radius: 2px; margin: -1px 0 5px; }
   .foot { padding: 8px 12px; border-top: 1px solid var(--line); }
 
@@ -178,7 +209,7 @@
   .qi .pv canvas { width: 100%; height: 100%; object-fit: contain; }
   .qi .fields { display: grid; grid-template-columns: 1.4fr .9fr; gap: 6px; min-width: 0; }
   .qi .fields .wide { grid-column: 1 / -1; }
-  .qi input, .qi select, .up-body select, .up-body input[type=password] {
+  .qi input, .qi select, .up-body select, .up-body input[type=password], #up-campaign {
     width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg);
     color: var(--text); font: inherit; font-size: 13px; min-width: 0; }
   .qi .meta { grid-column: 1 / -1; font-size: 11.5px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
@@ -211,6 +242,8 @@
     <button data-mode="monitor">▭ Monitor</button>
     <button data-mode="fan">◎ Hologram</button>
   </div>
+  <button class="icon-btn" id="rotate"
+          title="Turn the HDMI screen's picture 90° clockwise (for a monitor mounted in portrait)">↻ Screen 0°</button>
   <span class="hint fight-only"><kbd>/</kbd> search · <kbd>Space</kbd> next</span>
   <button class="btn fight-only" id="prev">◀ Prev</button>
   <button class="btn primary fight-only" id="next">Start fight</button>
@@ -226,6 +259,9 @@
   <section class="panel" id="panel-character" data-kind="character">
     <div class="panel-head"><h2>Characters</h2><span class="count"></span>
       <button class="icon-btn popout" title="Open in its own window">⧉</button></div>
+    <div class="campaignbar">
+      <select class="campaign-pick" title="Campaign: characters are kept in folders, one per campaign or game played here"></select>
+    </div>
     <div class="searchbar"><input class="search" placeholder="Search characters…" autocomplete="off" spellcheck="false"></div>
     <div class="search-status"></div>
     <div class="roster" data-kind="character"></div>
@@ -260,6 +296,9 @@
           <button data-kind="monster" class="on">Monsters</button>
           <button data-kind="character">Player characters</button>
         </div>
+        <input id="up-campaign" list="campaign-list" placeholder="Campaign (optional)" autocomplete="off"
+               title="Characters go in this campaign's folder; type a new name to start a campaign" style="width:200px" hidden>
+        <datalist id="campaign-list"></datalist>
         <span class="spacer"></span>
         <label class="hint" id="up-pass-wrap" hidden>Password <input type="password" id="up-pass" style="width:140px"></label>
       </div>
@@ -338,6 +377,142 @@ function toast(message, isError = false) {
 }
 
 /* ======================================================================
+   Campaigns
+   Characters can be kept in folders, one per campaign or game played here:
+   media/characters/<campaign>/<name>.mp4. The Characters panel shows one campaign
+   (or all of them, grouped); the choice is remembered in this browser.
+   ====================================================================== */
+const ALL_CAMPAIGNS = "/all", NO_CAMPAIGN = "/none", NEW_CAMPAIGN = "/new";   // "/" can't be in a name
+let campaignChoice = localStorage.getItem("holo.campaign") || ALL_CAMPAIGNS;
+const newCampaigns = new Set();     // started here, no characters in them yet
+
+function campaignNames() {
+  const names = new Set(newCampaigns);
+  for (const creature of Object.values(library)) if (creature.kind === "character" && creature.campaign) names.add(creature.campaign);
+  return [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
+}
+
+function inCampaign(creature) {
+  if (creature.kind !== "character" || campaignChoice === ALL_CAMPAIGNS) return true;
+  return campaignChoice === NO_CAMPAIGN ? !creature.campaign : creature.campaign === campaignChoice;
+}
+
+function campaignLabel(choice = campaignChoice) {
+  return choice === ALL_CAMPAIGNS ? "all campaigns" : choice === NO_CAMPAIGN ? "no campaign" : choice;
+}
+
+/** Same rules as the server: a usable folder name, or null (after saying why). */
+function askCampaignName(message = "Name of the new campaign:") {
+  const raw = prompt(message);
+  if (raw === null) return null;
+  const name = raw.replace(/[\/\\:*?"<>|\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim().replace(/^[ .]+|[ .]+$/g, "");
+  if (!name) { toast("Give the campaign a name", true); return null; }
+  if (name.length > 120) { toast("That campaign name is too long", true); return null; }
+  return name;
+}
+
+function chooseCampaign(choice) {
+  campaignChoice = choice;
+  if (choice === ALL_CAMPAIGNS) localStorage.removeItem("holo.campaign");
+  else localStorage.setItem("holo.campaign", choice);
+  highlighted.character = 0;
+  renderCampaignPick();
+  renderRoster("character");
+}
+
+function renderCampaignPick() {
+  const names = campaignNames();
+  const characters = Object.values(library).filter(c => c.kind === "character");
+  if (campaignChoice !== ALL_CAMPAIGNS && campaignChoice !== NO_CAMPAIGN && !names.includes(campaignChoice)) {
+    campaignChoice = ALL_CAMPAIGNS;          // its folder is gone
+  }
+  const count = name => characters.filter(c => (c.campaign || "") === name).length;
+  const loose = count("");
+  const option = (value, text) =>
+    `<option value="${escapeHtml(value)}" ${value === campaignChoice ? "selected" : ""}>${escapeHtml(text)}</option>`;
+  const select = $("#panel-character .campaign-pick");
+  if (select) {
+    select.innerHTML =
+      option(ALL_CAMPAIGNS, names.length ? `All campaigns (${characters.length})` : `All characters (${characters.length})`) +
+      names.map(name => option(name, `${name} (${count(name)})`)).join("") +
+      (names.length && (loose || campaignChoice === NO_CAMPAIGN) ? option(NO_CAMPAIGN, `No campaign (${loose})`) : "") +
+      option(NEW_CAMPAIGN, "New campaign…");
+  }
+  const list = $("#campaign-list");
+  if (list) list.innerHTML = names.map(name => `<option value="${escapeHtml(name)}">`).join("");
+}
+
+document.addEventListener("change", event => {
+  if (!event.target.matches(".campaign-pick")) return;
+  let choice = event.target.value;
+  if (choice === NEW_CAMPAIGN) {
+    const name = askCampaignName();
+    if (!name) { renderCampaignPick(); return; }      // back to what it was
+    newCampaigns.add(name);
+    choice = name;
+  }
+  chooseCampaign(choice);
+});
+
+// A pop-out Characters window follows the main window's choice (and the other way round).
+addEventListener("storage", event => {
+  if (event.key !== "holo.campaign") return;
+  campaignChoice = event.newValue || ALL_CAMPAIGNS;
+  if (campaignChoice !== ALL_CAMPAIGNS && campaignChoice !== NO_CAMPAIGN) newCampaigns.add(campaignChoice);
+  renderCampaignPick();
+  renderRoster("character");
+});
+
+/* The 📁 button on a character card: move it to another campaign. */
+function closeCampaignMenu() { document.querySelector(".menu")?.remove(); }
+
+function openCampaignMenu(button) {
+  closeCampaignMenu();
+  const slug = button.closest(".card").dataset.slug;
+  const creature = library[slug];
+  if (!creature) return;
+  const current = creature.campaign || "";
+  const item = (value, text, on) =>
+    `<button data-campaign="${escapeHtml(value)}" class="${on ? "on" : ""}" ${on ? "disabled" : ""}>${escapeHtml(text)}</button>`;
+  const menu = document.createElement("div");
+  menu.className = "menu";
+  menu.dataset.slug = slug;
+  menu.innerHTML = `<div class="menu-title">Move ${escapeHtml(creature.name)} to</div>` +
+    campaignNames().map(name => item(name, name, name === current)).join("") +
+    item(NO_CAMPAIGN, "No campaign", !current) + "<hr>" + item(NEW_CAMPAIGN, "New campaign…", false);
+  document.body.append(menu);
+  const box = button.getBoundingClientRect();
+  const width = menu.offsetWidth, height = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(box.right - width, innerWidth - width - 8))}px`;
+  menu.style.top = `${box.bottom + height + 8 > innerHeight ? Math.max(8, box.top - height - 4) : box.bottom + 4}px`;
+}
+
+async function moveToCampaign(slug, choice) {
+  let campaign = choice === NO_CAMPAIGN ? "" : choice;
+  if (choice === NEW_CAMPAIGN) {
+    campaign = askCampaignName(`New campaign for ${library[slug]?.name || "this character"}:`);
+    if (!campaign) return;
+  }
+  const result = await api("campaign", { slug, campaign });
+  if (!result) return;
+  const name = library[slug]?.name || "Character";
+  newCampaigns.delete(campaign);
+  const hidden = campaignChoice !== ALL_CAMPAIGNS && campaignChoice !== (campaign || NO_CAMPAIGN);
+  toast(`Moved ${name} to ${campaign || "no campaign"}${hidden ? ` (shown under ${campaign || "No campaign"})` : ""}`);
+}
+
+document.addEventListener("click", event => {
+  const campButton = event.target.closest(".card .camp");
+  if (campButton) { event.stopPropagation(); openCampaignMenu(campButton); return; }
+  const choice = event.target.closest(".menu button[data-campaign]");
+  const menu = event.target.closest(".menu");
+  if (choice) { closeCampaignMenu(); moveToCampaign(menu.dataset.slug, choice.dataset.campaign); return; }
+  if (!menu) closeCampaignMenu();
+}, true);
+addEventListener("keydown", event => { if (event.key === "Escape") closeCampaignMenu(); });
+document.addEventListener("scroll", closeCampaignMenu, true);
+
+/* ======================================================================
    Search
    - case/accent/punctuation-insensitive
    - every word must match somewhere in the name, tags or folders, any order ("dragon red" finds "Adult Red Dragon",
@@ -357,7 +532,7 @@ function buildSearchIndex() {
     searchIndex[creature.kind].push({
       creature, name, where,
       words: name.split(" "),
-      haystack: `${name} ${normalize(creature.tags.join(" "))} ${normalize(where)}`.trim(),
+      haystack: `${name} ${normalize(creature.tags.join(" "))} ${normalize(where)} ${normalize(creature.campaign || "")}`.trim(),
     });
   }
   for (const kind in searchIndex) searchIndex[kind].sort((a, b) => a.name.localeCompare(b.name) || a.where.localeCompare(b.where));
@@ -388,7 +563,7 @@ function isSubsequence(needle, haystack) {
 
 function search(kind, rawText) {
   const query = normalize(rawText);
-  const entries = searchIndex[kind];
+  const entries = searchIndex[kind].filter(entry => inCampaign(entry.creature));   // characters: this campaign
   if (!query) return { results: entries.map(e => e.creature), fuzzy: false, query };
   const tokens = query.split(" ");
   let scored = [];
@@ -423,22 +598,26 @@ function highlightName(name, query) {
    ====================================================================== */
 const displayMode = () => state.display_mode || "monitor";             // monitor | fan
 
-function cardHtml(creature, query, isHighlighted) {
+function cardHtml(creature, query, isHighlighted, showCampaign = campaignChoice === ALL_CAMPAIGNS) {
   const inFight = state.encounter.order.filter(c => c.slug === creature.slug).length;
+  // Viewing every campaign: say which one, so same-named characters can be told apart.
+  const where = [...(showCampaign && creature.campaign ? [creature.campaign] : []), ...(creature.where || [])];
   return `
     <div class="card ${creature.kind} ${isHighlighted ? "highlight" : ""}" draggable="true"
          data-slug="${escapeHtml(creature.slug)}"
-         title="${escapeHtml([creature.name, (creature.where || []).join(" › "), creature.notes, creature.tags.join(", ")].filter(Boolean).join(" · "))}">
+         title="${escapeHtml([creature.name, creature.campaign && `Campaign: ${creature.campaign}`, (creature.where || []).join(" › "), creature.notes, creature.tags.join(", ")].filter(Boolean).join(" · "))}">
       <div class="thumb">${escapeHtml(creature.name[0] || "?")}
         <img loading="lazy" src="${creature.thumb_url}" alt="" draggable="false" onerror="this.remove()"></div>
       <div class="name">${highlightName(creature.name, query)}</div>
-      ${creature.where && creature.where.length ? `<div class="where">${highlightName(creature.where.join(" · "), query)}</div>` : ""}
+      ${where.length ? `<div class="where">${highlightName(where.join(" · "), query)}</div>` : ""}
       <div class="badges">
         ${inFight ? `<span class="in-fight">×${inFight}</span>` : ""}
         ${state.needs_slots && creature.slot === null
           ? `<span class="noslot" title="Not on the fan's storage yet - run tools/prepare_fan_storage.py">no slot</span>` : ""}
       </div>
       <button class="add" title="Add to initiative">+</button>
+      ${creature.kind === "character"
+        ? `<button class="camp" title="Campaign: ${escapeHtml(creature.campaign || "none")} · click to move">📁</button>` : ""}
     </div>`;
 }
 
@@ -450,22 +629,26 @@ function renderRoster(kind) {
   const input = $(".search", panel);
   const { count, text } = parseQuery(input.value);
   const { results, fuzzy, query } = search(kind, text);
-  const total = searchIndex[kind].length;
+  const total = searchIndex[kind].filter(entry => inCampaign(entry.creature)).length;
+  const everyone = searchIndex[kind].length;
+  const inWhat = kind === "character" && campaignChoice !== ALL_CAMPAIGNS
+    ? (campaignChoice === NO_CAMPAIGN ? " without a campaign" : ` in ${escapeHtml(campaignChoice)}`) : "";
+  const grouped = kind === "character" && !query && campaignChoice === ALL_CAMPAIGNS && campaignNames().length > 0;
   highlighted[kind] = Math.min(highlighted[kind], Math.max(results.length - 1, 0));
 
   $(".count", panel).textContent = total.toLocaleString();
   let html = "";
 
   if (!query) {
-    const recent = state.recent.map(slug => library[slug]).filter(c => c && c.kind === kind).slice(0, 12);
+    const recent = state.recent.map(slug => library[slug]).filter(c => c && c.kind === kind && inCampaign(c)).slice(0, 12);
     if (recent.length) {
       html += `<div class="group-title">Recently used</div><div class="grid">${
         recent.map(c => cardHtml(c, "", false)).join("")}</div>`;
     }
-    html += `<div class="group-title">All ${kind}s · A–Z</div>`;
-    status.innerHTML = total ? `${total.toLocaleString()} ${kind}s — type to search` : "";
+    if (!grouped) html += `<div class="group-title">All ${kind}s${inWhat} · A–Z</div>`;
+    status.innerHTML = total ? `${total.toLocaleString()} ${kind}${total === 1 ? "" : "s"}${inWhat} — type to search` : "";
   } else if (!results.length) {
-    status.innerHTML = `No ${kind}s match “${escapeHtml(text)}”`;
+    status.innerHTML = `No ${kind}s${inWhat} match “${escapeHtml(text)}”`;
   } else {
     const top = results[highlighted[kind]];
     status.innerHTML = `${results.length.toLocaleString()} match${results.length === 1 ? "" : "es"}` +
@@ -474,11 +657,23 @@ function renderRoster(kind) {
   }
 
   const shown = results.slice(0, RESULT_LIMIT);
-  html += `<div class="grid">${shown.map((c, i) => cardHtml(c, query, !!query && i === highlighted[kind])).join("")}</div>`;
+  if (grouped) {                    // all campaigns: one group per campaign folder
+    for (const name of [...campaignNames(), ""]) {
+      const members = shown.filter(c => (c.campaign || "") === name);
+      if (!members.length) continue;
+      html += `<div class="group-title">${name ? escapeHtml(name) : "No campaign"} · ${members.length}</div>` +
+              `<div class="grid">${members.map(c => cardHtml(c, "", false, false)).join("")}</div>`;
+    }
+  } else {
+    html += `<div class="grid">${shown.map((c, i) => cardHtml(c, query, !!query && i === highlighted[kind])).join("")}</div>`;
+  }
   if (results.length > RESULT_LIMIT) {
     html += `<div class="more">Showing ${RESULT_LIMIT} of ${results.length.toLocaleString()} — keep typing to narrow</div>`;
   }
-  if (!total) html = `<div class="hint">No clips found in media/${kind}s/</div>`;
+  if (!total) html = everyone && inWhat
+    ? `<div class="hint">No characters${inWhat} yet. Upload clips into it (Upload tab), or use 📁 on a
+       character under “All campaigns” to move it here.</div>`
+    : `<div class="hint">No clips found in media/${kind}s/</div>`;
   roster.innerHTML = html;
   roster.dataset.results = JSON.stringify(shown.map(c => c.slug));
   $(".card.highlight", roster)?.scrollIntoView({ block: "nearest" });
@@ -490,6 +685,7 @@ async function loadLibrary() {
   const data = await (await fetch("/api/library")).json();
   library = Object.fromEntries(data.creatures.map(c => [c.slug, c]));
   buildSearchIndex();
+  renderCampaignPick();
   renderRosters();
   renderInitiative();
 }
@@ -562,6 +758,7 @@ function renderInitiative() {
   $("#next").textContent = active_index === null ? "Start fight" : "Next ▶";
   $("#next").disabled = order.length === 0;
   $("#prev").disabled = active_index === null;
+  if (!$("#clear").classList.contains("armed")) $("#clear").textContent = clearLabel();
   $("#init-count").textContent = order.length ? `${order.length} combatants` : "";
   renderCloud();
 
@@ -571,15 +768,19 @@ function renderInitiative() {
         const info = library[c.slug] || {};
         const active = c.uid === state.active_uid;
         return `
-        <li class="row ${c.kind} ${active ? "active" : ""}" draggable="true" data-uid="${c.uid}">
+        <li class="row ${c.kind} ${active ? "active" : ""} ${c.dead ? "dead" : ""}" draggable="true" data-uid="${c.uid}">
           <span class="pos">${i + 1}</span>
           <span class="mini">${info.thumb_url ? `<img src="${info.thumb_url}" alt="" draggable="false" onerror="this.remove()">` : ""}</span>
           <span class="label">${escapeHtml(c.label)}</span>
           ${active ? `<span class="tag">${state.has_fan && displayMode() === "fan"
                                            ? (state.hdmi_shows === "clip" ? "ON FAN + SCREEN" : "ON FAN") : "ON SCREEN"}</span>` : ""}
           ${downloadTag(c.slug)}
+          ${c.dead ? `<span class="dead-tag" title="${c.kind === "monster" ? "Skipped by Next" : "Still gets a turn (death saves)"}">${
+            c.kind === "monster" ? "DEAD · SKIPPED" : "DOWN"}</span>` : ""}
           <input type="number" inputmode="numeric" placeholder="init" value="${c.initiative ?? ""}"
                  title="Initiative roll (optional): Start fight puts the order highest first; Sort re-sorts mid-fight">
+          <button class="kill" title="${c.dead ? "Alive again" : c.kind === "monster"
+            ? "Mark dead: its turns are skipped" : "Mark dead: still gets a turn (death saves)"}">💀</button>
           <button class="x" title="Remove">×</button>
         </li>`;
       }).join("");
@@ -642,10 +843,15 @@ async function nextTurn() {
 }
 list?.addEventListener("click", event => {
   if (event.target.matches(".x")) api("remove", { uid: event.target.closest(".row").dataset.uid });
+  if (event.target.matches(".kill")) {
+    const uid = event.target.closest(".row").dataset.uid;
+    const combatant = state.encounter.order.find(c => c.uid === uid);
+    if (combatant) api("dead", { uid, dead: !combatant.dead });
+  }
 });
 list?.addEventListener("dblclick", event => {
   const row = event.target.closest(".row");
-  if (row && !event.target.matches("input")) api("activate", { uid: row.dataset.uid });
+  if (row && !event.target.matches("input, button")) api("activate", { uid: row.dataset.uid });
 });
 
 /* ======================================================================
@@ -734,19 +940,22 @@ $("#rescan").addEventListener("click", async () => {
   if (data) toast(`Library rescanned: ${data.count.toLocaleString()} clips`);
 });
 
+// "End Fight" while a battle is running, "Clear" before it starts; both empty the list.
+const fighting = () => state.encounter.active_index !== null;
+const clearLabel = () => fighting() ? "End Fight" : "Clear";
 const clearButton = $("#clear");
 clearButton.addEventListener("click", () => {
   if (clearButton.classList.contains("armed")) {
     clearTimeout(clearButton.timer);
     clearButton.classList.remove("armed");
-    clearButton.textContent = "Clear";
+    clearButton.textContent = clearLabel();
     api("clear");
   } else {
     clearButton.classList.add("armed");
-    clearButton.textContent = "Confirm clear?";
+    clearButton.textContent = fighting() ? "Confirm End Fight?" : "Confirm clear?";
     clearButton.timer = setTimeout(() => {
       clearButton.classList.remove("armed");
-      clearButton.textContent = "Clear";
+      clearButton.textContent = clearLabel();
     }, 3000);
   }
 });
@@ -786,6 +995,7 @@ function connect() {
       state = message;
       renderFan(message.fan);
       renderDisplaySwitch();
+      renderRotation();
       renderInitiative();
       if (recentChanged || countsChanged || modeChanged) renderRosters();   // badges
     } else if (message.type === "notice") {
@@ -828,6 +1038,21 @@ function showTab(tab) {
 $("#tab-fight")?.addEventListener("click", () => showTab("fight"));
 $("#tab-upload")?.addEventListener("click", () => showTab("upload"));
 
+/* ↻ Screen: each click turns the HDMI page another 90° clockwise (0 → 90 → 180 → 270 → 0). */
+function renderRotation() {
+  const button = $("#rotate");
+  if (!button) return;
+  const degrees = state.hdmi_rotation || 0;
+  button.textContent = `↻ Screen ${degrees}°`;
+  button.classList.toggle("on", degrees !== 0);
+}
+$("#rotate")?.addEventListener("click", async () => {
+  const degrees = ((state.hdmi_rotation || 0) + 90) % 360;
+  const result = await api("hdmi/rotation", { degrees });
+  if (result) toast(degrees === 0 ? "HDMI screen: upright" :
+                    `HDMI screen turned ${degrees}° clockwise${degrees === 90 ? " (portrait)" : ""}`);
+});
+
 function renderDisplaySwitch() {
   document.querySelectorAll("#display-seg button").forEach(b => b.classList.toggle("on", b.dataset.mode === displayMode()));
   // Only useful with a fan driver (holoscope, USB, Wi-Fi...); with just the monitor there's nothing to switch.
@@ -843,7 +1068,7 @@ document.querySelectorAll("#display-seg button").forEach(button => button.addEve
    Upload tab
    Files go one at a time as the raw body of PUT /api/upload (streams to disk on the Pi).
    ====================================================================== */
-const queue = [];                 // {id, file, name, kind, markedPolar, tags, status, progress, message, warnings, width, height}
+const queue = [];                 // {id, file, name, kind, campaign, markedPolar, tags, status, progress, message, warnings, width, height}
 let uploadSettings = { password_required: false, max_mb: 1024, storage: "local" };
 let uploadKind = "monster";
 let uploading = false;
@@ -911,7 +1136,7 @@ function addFiles(files) {
     if (!/\.(mp4|m4v)$/i.test(file.name)) { toast(`${file.name}: only MP4 files can be uploaded`, true); continue; }
     const guess = guessFromFilename(file.name);
     const item = { id: crypto.randomUUID?.() || String(Math.random()), file, name: guess.name, kind: uploadKind,
-                   markedPolar: guess.markedPolar,
+                   campaign: ($("#up-campaign")?.value || "").trim(), markedPolar: guess.markedPolar,
                    tags: "", status: "ready", progress: 0, message: "", warnings: [] };
     queue.push(item);
     inspect(item);
@@ -923,8 +1148,13 @@ function addFiles(files) {
 function effect(item) {
   const polar = polarWarning(item);
   if (polar) return { text: `will be refused: ${polar}`, cls: "warn" };
-  const existing = library[`${item.kind}/${item.name.trim()}`];
-  if (!existing) return { text: `new ${item.kind}`, cls: "ok" };
+  const campaign = item.kind === "character" ? item.campaign.trim() : "";
+  if (/[\/\\:*?"<>|]/.test(campaign)) return { text: "the campaign name can't contain / \\ : * ? \" < > |", cls: "warn" };
+  const existing = library[campaign ? `character/${campaign}/${item.name.trim()}` : `${item.kind}/${item.name.trim()}`];
+  if (!existing) {
+    if (!campaign) return { text: `new ${item.kind}${item.kind === "character" ? " (no campaign)" : ""}`, cls: "ok" };
+    return { text: `new character in ${campaign}${campaignNames().includes(campaign) ? "" : " (new campaign)"}`, cls: "ok" };
+  }
   return existing.video_url
     ? { text: `replaces ${existing.name}'s clip`, cls: "warn" }
     : { text: `adds a clip to ${existing.name}`, cls: "ok" };
@@ -946,6 +1176,9 @@ function renderQueue() {
           <option value="monster" ${item.kind === "monster" ? "selected" : ""}>Monster</option>
           <option value="character" ${item.kind === "character" ? "selected" : ""}>Player character</option>
         </select>
+        ${item.kind === "character" ? `<input class="f-campaign wide" list="campaign-list" value="${escapeHtml(item.campaign)}"
+            placeholder="Campaign (optional)" autocomplete="off" ${locked ? "disabled" : ""}
+            title="Saved in this campaign's folder; type a new name to start a campaign">` : ""}
         <input class="f-tags wide" value="${escapeHtml(item.tags)}" placeholder="Search tags, optional (e.g. undead, CR 5)" ${locked ? "disabled" : ""}>
         <div class="meta">
           <span>${escapeHtml(item.file.name)} · ${(item.file.size / 1e6).toFixed(1)} MB${sizeNote ? ` · ${sizeNote}` : ""}</span>
@@ -981,6 +1214,7 @@ $("#queue")?.addEventListener("input", event => {
   if (!item) return;
   if (event.target.matches(".f-name")) item.name = event.target.value;
   if (event.target.matches(".f-tags")) item.tags = event.target.value;
+  if (event.target.matches(".f-campaign")) item.campaign = event.target.value;
   // Refresh only the "what will happen" note while typing, so the cursor doesn't jump.
   const fx = effect(item);
   const span = row.querySelector(".meta .fx");
@@ -1003,6 +1237,9 @@ document.querySelectorAll("#up-kind button").forEach(button => button.addEventLi
   // Sets the kind for files added from now on; files already in the list keep their own dropdown.
   uploadKind = button.dataset.kind;
   document.querySelectorAll("#up-kind button").forEach(b => b.classList.toggle("on", b === button));
+  const campaign = $("#up-campaign");
+  campaign.hidden = uploadKind !== "character";
+  if (!campaign.value && campaignChoice !== ALL_CAMPAIGNS && campaignChoice !== NO_CAMPAIGN) campaign.value = campaignChoice;
 }));
 
 const drop = $("#drop");
@@ -1023,7 +1260,7 @@ drop?.addEventListener("drop", e => {
 function uploadOne(item) {
   return new Promise(resolve => {
     const params = new URLSearchParams({ kind: item.kind, filename: item.file.name, name: item.name.trim(),
-                                         tags: item.tags });
+                                         tags: item.tags, campaign: item.kind === "character" ? item.campaign.trim() : "" });
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", `/api/upload?${params}`);
     const password = $("#up-pass")?.value;
@@ -1041,7 +1278,8 @@ function uploadOne(item) {
       if (xhr.status >= 200 && xhr.status < 300) {
         item.status = "done";
         const checks = body.checks || [];
-        item.message = `✓ passed ${checks.length} checks, ${body.replaced ? "replaced" : "added"}: ${body.name} · ${body.kind}`;
+        const where = body.campaign ? ` · ${body.campaign}` : "";
+        item.message = `✓ passed ${checks.length} checks, ${body.replaced ? "replaced" : "added"}: ${body.name} · ${body.kind}${where}`;
         item.checks = checks;
         item.warnings = body.warnings || [];
         item.name = body.name;
@@ -1094,6 +1332,13 @@ function renderCoverage() {
     const count = Object.values(library).filter(c => c.kind === kind).length;
     return `<tr><td>${kind === "character" ? "Player characters" : "Monsters"}</td><td>${count.toLocaleString()}</td></tr>`;
   });
+  const characters = Object.values(library).filter(c => c.kind === "character");
+  const names = [...new Set(characters.map(c => c.campaign).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (names.length) {
+    const line = (label, n) => `<tr><td class="hint">&nbsp;&nbsp;${escapeHtml(label)}</td><td class="hint">${n}</td></tr>`;
+    rows.splice(1, 0, ...names.map(name => line(name, characters.filter(c => c.campaign === name).length)),
+                ...(characters.some(c => !c.campaign) ? [line("no campaign", characters.filter(c => !c.campaign).length)] : []));
+  }
   table.innerHTML = `<tr><th></th><th>Clips</th></tr>${rows.join("")}`;
 }
 

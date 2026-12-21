@@ -10,6 +10,10 @@
   "Next: <name>" underneath, crossfades on each turn, and preloads whoever is next. (The hologram fan gets the same
   square clip through its own driver, e.g. holoscope, not through this page.)
 
+  Rotation: the tracker's ↻ Screen button turns this page clockwise in quarter turns
+  (90° for a monitor mounted in portrait). It's saved on the Pi and applied here live.
+  ?rotate=90 (0|90|180|270) overrides it for this browser only.
+
   With the tracker's Display switch on Hologram, this screen follows hdmi_in_hologram in
   config.yaml: black (off), the between-fights clip (static), or the clip too (mirror).
 
@@ -22,49 +26,67 @@
 -->
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
-  #stage { position: fixed; inset: 0; }
+  /* Everything sits in #screen, which is turned for a rotated monitor. Sizes below use
+     container units (cqw/cqh/cqmin) so they follow the turned box, not the window. */
+  #screen { position: fixed; left: 50%; top: 50%; width: 100vw; height: 100vh; container-type: size;
+            transform: translate(-50%, -50%) rotate(var(--turn, 0deg)); }
+  #screen.sideways { width: 100vh; height: 100vw; }
+  #stage { position: absolute; inset: 0; }
   video { position: absolute; opacity: 0; transition: opacity .4s ease; }
   video.on { opacity: 1; }
   #preload { display: none; }
 
   /* centred square, letterboxed */
   .disc { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-          width: min(100vw, 100vh); height: min(100vw, 100vh); }
+          width: 100cqmin; height: 100cqmin; }
   .disc.masked { border-radius: 50%; overflow: hidden; }
   video { inset: 0; width: 100%; height: 100%; object-fit: contain; }
 
-  .label { position: fixed; left: 0; right: 0; bottom: 5vh; text-align: center; color: #fff;
-           font: 600 clamp(16px, 5vmin, 56px) "Iowan Old Style", Palatino, Georgia, serif;
+  .label { position: absolute; left: 0; right: 0; bottom: 5cqh; text-align: center; color: #fff;
+           font: 600 clamp(16px, 5cqmin, 56px) "Iowan Old Style", Palatino, Georgia, serif;
            text-shadow: 0 0 12px rgba(0,0,0,.9); opacity: 0; transition: opacity .4s; }
   .label.on { opacity: .92; }
   .label.character { color: #7fe6cc; }
   .label.monster { color: #ff8f8f; }
-  .label .why { display: block; font: 500 clamp(12px, 2.2vmin, 22px) system-ui, sans-serif; color: #f2c14e; }
-  .label .next { display: block; margin-top: .35em; font: 500 clamp(12px, 2.6vmin, 28px) system-ui, sans-serif;
+  .label .why { display: block; font: 500 clamp(12px, 2.2cqmin, 22px) system-ui, sans-serif; color: #f2c14e; }
+  .label .next { display: block; margin-top: .35em; font: 500 clamp(12px, 2.6cqmin, 28px) system-ui, sans-serif;
                  color: #c9cede; letter-spacing: .02em; }
   .label .next b { font-weight: 650; }
   .label .next b.character { color: #7fe6cc; }
   .label .next b.monster { color: #ff8f8f; }
 
-  #debug { position: fixed; right: 8px; bottom: 8px; font: 12px/1.4 ui-monospace, monospace; color: #0f0;
+  #debug { position: absolute; right: 8px; bottom: 8px; font: 12px/1.4 ui-monospace, monospace; color: #0f0;
            background: rgba(0,0,0,.7); padding: 6px 8px; display: none; white-space: pre; }
   body.debug #debug { display: block; }
 </style>
 </head>
 <body>
-<div id="stage"><div class="disc" id="disc">
-  <video id="a" muted loop playsinline preload="auto"></video>
-  <video id="b" muted loop playsinline preload="auto"></video>
-</div></div>
-<div class="label" id="label"></div>
+<div id="screen">
+  <div id="stage"><div class="disc" id="disc">
+    <video id="a" muted loop playsinline preload="auto"></video>
+    <video id="b" muted loop playsinline preload="auto"></video>
+  </div></div>
+  <div class="label" id="label"></div>
+  <div id="debug"></div>
+</div>
 <video id="preload" muted preload="auto"></video>
-<div id="debug"></div>
 <script>
 const params = new URLSearchParams(location.search);
 const showLabel = params.get("label") !== "0";
 const showNext = params.get("next") !== "0";
 if (params.get("mask") === "1") document.getElementById("disc").classList.add("masked");
 if (params.get("debug") === "1") document.body.classList.add("debug");
+const rotateOverride = params.has("rotate") ? Number(params.get("rotate")) : null;
+
+/** Turn the whole page clockwise by a quarter-turn multiple (from the tracker, or ?rotate=). */
+function setRotation(degrees) {
+  degrees = ((Math.round((Number(degrees) || 0) / 90) * 90) % 360 + 360) % 360;
+  const screen = document.getElementById("screen");
+  screen.style.setProperty("--turn", `${degrees}deg`);
+  screen.classList.toggle("sideways", degrees % 180 !== 0);
+  screen.dataset.rotation = degrees;
+}
+setRotation(rotateOverride ?? 0);
 
 let library = {};
 let idle = null;                 // between-fights clip URL
@@ -121,6 +143,7 @@ function setLabel(text, kind, why = "", next = null) {
 }
 
 function apply(state) {
+  setRotation(rotateOverride ?? state.hdmi_rotation ?? 0);
   lastState = state;
   const order = state.encounter.order;
   const index = order.findIndex(c => c.uid === state.active_uid);
@@ -133,7 +156,12 @@ function apply(state) {
   if (!info) { loadLibrary().then(() => apply(state)); return; }
   const url = info.video_url;
   play(url);
-  const following = order[(index + 1) % order.length];        // wraps to the top of the next round
+  // Whoever is next, wrapping to the top of the next round; dead monsters are skipped.
+  let following = active;
+  for (let step = 1; step < order.length; step++) {
+    const candidate = order[(index + step) % order.length];
+    if (!(candidate.dead && candidate.kind === "monster")) { following = candidate; break; }
+  }
   setLabel(active.label, active.kind, url ? "" : "no clip", following.uid !== active.uid ? following : null);
   const upcoming = library[following.slug];
   const nextUrl = upcoming && upcoming.video_url;
@@ -145,7 +173,8 @@ function updateDebug() {
   if (!document.body.classList.contains("debug")) return;
   const v = front;
   document.getElementById("debug").textContent =
-    `display ${lastState ? lastState.display_mode : "-"}  hdmi ${lastState ? lastState.hdmi_shows : "-"}\n` +
+    `display ${lastState ? lastState.display_mode : "-"}  hdmi ${lastState ? lastState.hdmi_shows : "-"}  ` +
+    `turned ${document.getElementById("screen").dataset.rotation}°\n` +
     `screen ${innerWidth}×${innerHeight} css px, ${Math.round(innerWidth * devicePixelRatio)}×${Math.round(innerHeight * devicePixelRatio)} device px\n` +
     `clip ${v.videoWidth || "-"}×${v.videoHeight || "-"}  ${currentUrl ? decodeURIComponent(currentUrl.split("/").pop()) : "(none)"}`;
 }

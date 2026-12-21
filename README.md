@@ -6,7 +6,10 @@ turn it is appears on a [Holofex HoloXG2C 42 cm hologram fan](https://holofex.co
 fan is driven over Wi-Fi by the `holoscope` driver (other **USB** / **Wi-Fi** drivers are
 there too: see [Connecting the fan](#connecting-the-fan)). Each creature has one **square** clip (e.g. 1024×1024): the
 fan converts it itself, and the monitor shows it as it is. The header's **Display** switch
-picks where each turn plays. New clips can be added from the **Upload** tab. Clips can live
+picks where each turn plays, and **↻ Screen** turns the HDMI picture for a monitor in portrait.
+Characters can be grouped into **campaigns** for different groups playing at the same table, and
+**💀** marks a combatant dead: dead monsters lose their turns, dead characters keep theirs for
+death saves. New clips can be added from the **Upload** tab. Clips can live
 on the Pi or in **Google Drive** and other clouds (see [Clips in Google Drive](#clips-in-google-drive)).
 
 **Hardware it was built for**
@@ -22,7 +25,7 @@ on the Pi or in **Google Drive** and other clouds (see [Clips in Google Drive](#
  │ Characters │ Initiative │ Mons │◀──────▶│ server.py  (FastAPI)      │  Wi-Fi │ HD42 fan │
  │  (search)  │  Next ▶    │(1000+│   WS   │   encounter, rounds,      │ ┌─────▶│ (square  │
  │  drag ───▶ │  Prev      │search│        │   search library, thumbs  │ │      │  clips)  │
- │            │  Clear     │ ◀─── │        │ drivers.py ── holoscope ──┼─┘      └──────────┘
+ │            │  End Fight │ ◀─── │        │ drivers.py ── holoscope ──┼─┘      └──────────┘
  └───────────────────────────────┘        │ Chromium kiosk: /holo ────┼─ HDMI ─▶ monitor/TV
                                           └──────────────────────────┘
 ```
@@ -58,15 +61,33 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
 - An empty search shows **Recently used** first, then everything A–Z. Cards
   show **×N** when that creature is already in the fight.
 
+**Campaigns** (Characters panel)
+- If several groups play at the same table over time, keep each group's characters in a
+  **campaign**: the menu above the character search shows one campaign at a time, or
+  **All campaigns**, grouped. Search and *Recently used* stay inside the chosen campaign.
+  The choice is remembered per browser, and a popped-out Characters window follows it.
+- **New campaign…** in that menu starts one. The 📁 button on a character card moves it to
+  another campaign (or to *No campaign*), even mid-fight: it keeps its place in the order and
+  the fan keeps its copy of the clip.
+- A campaign is just a folder, `media/characters/<campaign>/`, so you can also organize them
+  by hand and press ⟳. Two campaigns can each have their own "Thorin". Monsters are shared by
+  every campaign. Moving with 📁 needs clips stored on the Pi; with Google Drive storage, move
+  the files in the Drive folder instead.
+
 **Running the fight**
 - **Start fight**, then **Next ▶** (or <kbd>Space</kbd>/<kbd>→</kbd>). **◀ Prev**
   (<kbd>←</kbd>) undoes a turn. The round counter advances at the top of the order.
 - Type initiative rolls into the rows. **Start fight** puts the order highest first (ties keep
   their current order, rows without a score go to the bottom). Mid-fight, **Sort** re-sorts after
   changing a score, or just drag rows into order.
+- **💀 on a row marks that creature dead** (click again to bring it back). A dead **monster** is
+  greyed out and **Next / Prev skip it**, also in the monitor's "Next:" line. A dead **character**
+  is struck through but **keeps its turn** for death saves. It's per combatant: Goblin 2 can die
+  while Goblin 1 fights on. A monster killed on its own turn keeps the turn until you press Next.
 - Double-click a row to jump to that turn. Drag a row back to a roster, or
   click ×, to remove it. If the active creature is removed, the turn passes on.
-- **Clear** (click twice) ends the fight. The display plays the idle clip if you
+- **End Fight** (called **Clear** before the fight starts; click twice) ends the fight and
+  empties the list. The display plays the idle clip if you
   have one, otherwise it goes black.
 - Every open browser stays in sync, and the fight survives a Pi reboot.
 
@@ -78,11 +99,17 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
   `mirror` = the clip too).
 - The switch is remembered across reboots. It only appears when a fan driver is configured;
   without one, turns always play on the monitor.
+- **↻ Screen** (header) turns the HDMI picture 90° clockwise per click: 0° → 90° (a monitor
+  mounted in portrait) → 180° → 270° → 0°. The kiosk follows at once, and it's remembered across
+  reboots. The page is rotated in the browser, so the Pi's display settings stay untouched.
+  `/holo?rotate=90` overrides it for one browser.
 
 **Upload tab**
 - Drop MP4 files (or click to choose), pick **Monsters** or **Player characters**, check
   the names, and press **Upload**. Each file shows what will happen: *new monster* or
   *replaces Goblin's clip*.
+- Player characters can go into a **campaign**: pick one or type a new name (it starts as the
+  campaign chosen in the Characters panel). They're saved in `media/characters/<campaign>/`.
 - Clips are **square** (e.g. 1024×1024). Old polar strips (1600×384, or a `_polar` name)
   are refused: upload the square render instead.
 - Names drop Blender's frame numbers and a `_square` / `_flat` marker:
@@ -113,6 +140,7 @@ media/
                                         the first by name if there are several; wins over idle.mp4)
   idle.mp4                              older alternative to static/
   characters/Lyra Moonwhisper.mp4       square clip
+  characters/Curse of Strahd/Ireena.mp4 a character in the "Curse of Strahd" campaign
   monsters/Adult Red Dragon.mp4         file name = monster name, exactly as you want it shown
   monsters/Mind Flayer (Arcanist).mp4
   monsters/goblin_boss.mp4              all-lowercase snake_case is tidied to "Goblin Boss"
@@ -131,7 +159,8 @@ Optional files next to a clip:
 - `Adult Red Dragon.json`: `{"tags": ["dragon", "CR 17"], "notes": "AC 19 · HP 256"}`.
   Tags make it searchable; notes show on hover. `"name"` overrides the file name.
 
-**Folders inside `characters/` and `monsters/` are fine**, at any depth, e.g. a library
+**Folders inside `characters/` and `monsters/` are fine**, at any depth. The first folder
+inside `characters/` is the character's **campaign** (see *Using it*). A monster library can be
 organized by book:
 
 ```
@@ -458,12 +487,13 @@ NetworkManager can interfere with this. If it does, set
 
 `POST /api/next`, `/api/prev`, `/api/clear`, `/api/sort`,
 `/api/add {slug, count?, position?, initiative?}`, `/api/move {uid, position}`,
-`/api/remove {uid}`, `/api/initiative {uid, initiative}`, `/api/activate {uid}`,
+`/api/remove {uid}`, `/api/dead {uid, dead}`, `/api/initiative {uid, initiative}`, `/api/activate {uid}`,
 `/api/library/rescan`, `/api/library/download` (fetch every clip in the fight now),
-`/api/display {mode: monitor|fan}`, `PUT /api/upload?kind=&filename=&name=&tags=` (body = the file),
+`/api/display {mode: monitor|fan}`, `/api/hdmi/rotation {degrees: 0|90|180|270}`, `PUT /api/upload?kind=&filename=&name=&tags=&campaign=` (body = the file),
+`/api/campaign {slug, campaign}` (move a character; `""` = no campaign),
 `/api/fan/test {slug? | slot?}`, `/api/fan/resync {slot}`, `/api/fan/release`, `/api/fan/claim`, `GET /api/fan/device`;
 `GET /api/state`, `/api/library`, `/api/fan/status`; WebSocket `/ws`.
-A creature's slug is `monster/<file name without .mp4>`.
+A creature's slug is `monster/<file name without .mp4>`, or `character/<campaign>/<name>`.
 
 ## Security
 

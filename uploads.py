@@ -26,7 +26,8 @@ from typing import Any
 
 from quarantine import (POLAR_MIN_ASPECT, POLAR_REFUSED, CheckSettings, UploadError,  # noqa: F401
                         check_upload, polar_problem, run_tool)
-from storage import KIND_FOLDERS, ClipStore, clean_render_name, library_path
+from storage import (KIND_FOLDERS, POLAR_FOLDER, THUMB_FOLDERS, ClipStore, clean_render_name,
+                     library_path)
 
 NAME_MAX_LENGTH = 120
 TAGS_MAX = 30                   # tags per clip
@@ -44,6 +45,7 @@ class UploadResult:
     replaced: bool
     warnings: list[str] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)       # quarantine checks passed
+    campaign: str = ""                                    # characters/<campaign>/, "" = none
 
     def as_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -60,6 +62,19 @@ def clean_name(raw: str) -> str:
     if name.lower() == "idle":
         raise UploadError('"idle" is reserved for the between-fights clip')
     return name
+
+
+def clean_campaign(raw: str) -> str:
+    """A campaign (group) name for characters/<campaign>/: same rules as a creature name, "" = none."""
+    if not raw.strip():
+        return ""
+    try:
+        campaign = clean_name(raw)
+    except UploadError as error:
+        raise UploadError(str(error).replace("The name", "The campaign name")) from None
+    if campaign.lower() in (POLAR_FOLDER, *THUMB_FOLDERS):
+        raise UploadError(f'"{campaign}" is a reserved folder name; choose another campaign name')
+    return campaign
 
 
 def probe(path: Path) -> dict[str, Any]:
@@ -123,7 +138,7 @@ def clean_tags(tags: list[str], notes: str) -> tuple[list[str], str]:
 
 async def process_upload(store: ClipStore, incoming: Path, *, kind: str, filename: str,
                          name: str | None, tags: list[str], notes: str,
-                         settings: CheckSettings) -> UploadResult:
+                         settings: CheckSettings, campaign: str = "") -> UploadResult:
     """Check a received file in quarantine and, only if every check passes, add the rebuilt
     clip to the library. `incoming` sits alone in its quarantine folder; the caller deletes
     that folder afterwards whatever happens."""
@@ -131,6 +146,7 @@ async def process_upload(store: ClipStore, incoming: Path, *, kind: str, filenam
         raise UploadError("Choose Characters or Monsters")
     guessed_name, _ = clean_render_name(Path(filename).stem)
     final_name = clean_name(name or guessed_name)
+    campaign = clean_campaign(campaign) if kind == "character" else ""   # characters/<campaign>/
     tags, notes = clean_tags(tags, notes)
 
     result = await asyncio.to_thread(check_upload, incoming, filename, settings)
@@ -138,11 +154,11 @@ async def process_upload(store: ClipStore, incoming: Path, *, kind: str, filenam
     work_dir, clip, extension = result.clip.parent, result.clip, ".mp4"
     warnings = list(result.warnings)
 
-    slug = f"{kind}/{final_name}"
+    slug = f"{kind}/{campaign}/{final_name}" if campaign else f"{kind}/{final_name}"
     existing = store.entries.get(slug)
     current = existing.clip if existing else None
     replaced = current is not None
-    relative = library_path(kind, final_name, extension)
+    relative = library_path(kind, final_name, extension, campaign)
     if current is not None:
         if Path(current.path).suffix.lower() == extension:
             relative = current.path          # replace in place, keeping your naming/folders
@@ -151,6 +167,7 @@ async def process_upload(store: ClipStore, incoming: Path, *, kind: str, filenam
                             "is still there; delete it so it can't be picked instead")
 
     await store.add_file(clip, relative)
+    beside = f"{relative.rsplit('/', 1)[0]}/{final_name}"   # sidecars sit next to the clip
     thumb_name = "thumb.jpg"
     for seek in ("1", "0"):                  # very short clips have no frame at 1 s
         await asyncio.to_thread(run_tool, ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y",
@@ -158,13 +175,13 @@ async def process_upload(store: ClipStore, incoming: Path, *, kind: str, filenam
                                            "-vf", "scale=200:-2", "-q:v", "4", thumb_name],
                                 work_dir, settings, 60)
         if (work_dir / thumb_name).exists():
-            await store.add_file(work_dir / thumb_name, f"{KIND_FOLDERS[kind]}/{final_name}.jpg")
+            await store.add_file(work_dir / thumb_name, f"{beside}.jpg")
             break
     if tags or notes:
         sidecar = work_dir / "meta.json"
         previous = store.read_meta(existing) if existing else {}
         previous.update({k: v for k, v in (("tags", tags), ("notes", notes)) if v})
         sidecar.write_text(json.dumps(previous, indent=2, ensure_ascii=False))
-        await store.add_file(sidecar, f"{KIND_FOLDERS[kind]}/{final_name}.json")
+        await store.add_file(sidecar, f"{beside}.json")
     return UploadResult(slug=slug, name=final_name, kind=kind, path=relative, replaced=replaced,
-                        warnings=warnings, checks=result.checks)
+                        warnings=warnings, checks=result.checks, campaign=campaign)

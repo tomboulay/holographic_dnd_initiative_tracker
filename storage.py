@@ -75,10 +75,17 @@ def clean_render_name(stem: str) -> tuple[str, bool]:
     return BLENDER_FRAME_SUFFIX.sub("", name).strip() or name, polar
 
 
-def library_path(kind: str, name: str, extension: str = ".mp4") -> str:
-    """Canonical place for a clip: monsters/Goblin.mp4 (idle.mp4)."""
+def library_path(kind: str, name: str, extension: str = ".mp4", campaign: str = "") -> str:
+    """Canonical place for a clip: monsters/Goblin.mp4, characters/<campaign>/Thorin.mp4 (idle.mp4)."""
     folder = "" if kind == "idle" else KIND_FOLDERS[kind] + "/"
+    if campaign:
+        folder += campaign + "/"
     return f"{folder}{name}{extension}"
+
+
+def campaign_of(entry: "ClipEntry") -> str:
+    """A character's campaign: the first folder inside characters/ ("" = not in a campaign)."""
+    return entry.folders[0] if entry.kind == "character" and entry.folders else ""
 
 
 @dataclass

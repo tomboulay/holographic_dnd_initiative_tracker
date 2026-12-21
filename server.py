@@ -32,6 +32,7 @@ import asyncio
 import hmac
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -50,9 +51,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from drivers import Creature, HoloDriver, StepDriver, build_drivers
-from storage import ClipEntry, ClipStore, build_store
+from storage import ClipEntry, ClipStore, LocalStore, build_store, campaign_of
 from quarantine import UPLOAD_EXTENSIONS, CheckSettings, empty_quarantine, make_quarantine_folder
-from uploads import UploadError, process_upload
+from uploads import UploadError, clean_campaign, process_upload
 
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.yaml"
@@ -79,6 +80,7 @@ def load_config() -> dict[str, Any]:
     config.setdefault("drivers", [{"type": "hdmi"}])
     config.setdefault("default_display_mode", "monitor")  # where turns play until someone flips the switch
     config.setdefault("hdmi_in_hologram", "off")        # monitor during Hologram turns: off | static | mirror
+    config.setdefault("hdmi_rotation", 0)               # HDMI page turned clockwise: 0 | 90 | 180 | 270 (90 = portrait)
     config.setdefault("upload_max_mb", 1024)
     config.setdefault("quarantine_dir", "./quarantine")  # uploads wait here (outside media/) until checked
     config.setdefault("upload_password", "")            # set to require a password on the Upload tab
@@ -95,6 +97,18 @@ IS_CLOUD = CLIPS.backend != "local"
 RESCAN_MINUTES = float((CONFIG.get("storage") or {}).get("rescan_minutes", 15 if IS_CLOUD else 0))
 DISPLAY_MODES = ("monitor", "fan")
 _OLD_DISPLAY_MODES = {"flat": "monitor", "polar": "fan"}     # names used before polar clips were dropped
+
+
+ROTATIONS = (0, 90, 180, 270)
+
+
+def rotation_from(value: Any) -> int:
+    """Degrees clockwise for the HDMI page, snapped to a quarter turn (bad values: 0)."""
+    try:
+        degrees = round(float(value) / 90) * 90 % 360
+    except (TypeError, ValueError):
+        return 0
+    return int(degrees)
 
 
 def display_mode_from(value: Any) -> str | None:
@@ -125,15 +139,16 @@ def display_name_from_stem(stem: str) -> str:
 _BOOK_YEAR = re.compile(r"(19|20)\d\d")
 
 
-def folder_context(entry: ClipEntry, name: str) -> list[str]:
+def folder_context(entry: ClipEntry, name: str, skip: int = 0) -> list[str]:
     """
     Short labels from a nested clip's folders, shown under the name and searchable:
     "Monster_Manual_2014/D/Devils/Erinyes/Erinyes Old/Erinyes" -> ["2014", "Devils", "Old"].
     Drops A-Z index folders and the creature's own folder; a book folder becomes its year.
+    `skip` leaves out the first folders (a character's campaign, shown on its own).
     """
     labels: list[str] = []
     name_key = name.lower()
-    for position, folder in enumerate(entry.folders):
+    for position, folder in enumerate(entry.folders[skip:]):
         label = " ".join(folder.replace("_", " ").split())
         if len(label) == 1 and label.isalpha():
             continue                                              # A-Z index folders
@@ -177,11 +192,13 @@ async def build_library() -> dict[str, dict[str, Any]]:
             continue
         meta = CLIPS.read_meta(entry)
         name = meta.get("name") or display_name_from_stem(entry.name_stem)
+        campaign = campaign_of(entry)
         library[slug] = {
             "slug": slug,
             "kind": entry.kind,
             "name": name,
-            "where": folder_context(entry, name),     # folders of a nested library, e.g. ["2014", "Devils", "Old"]
+            "where": folder_context(entry, name, skip=1 if campaign else 0),   # e.g. ["2014", "Devils", "Old"]
+            "campaign": campaign,                     # characters/<campaign>/...: "" = not in a campaign
             "tags": [str(tag) for tag in meta.get("tags", [])],
             "notes": meta.get("notes", ""),
             "video_url": media_url(entry.clip.path) if entry.clip else None,
@@ -190,13 +207,15 @@ async def build_library() -> dict[str, dict[str, Any]]:
         }
     # Same name and same short folder labels (e.g. ".../Chimera Updated.mp4" next to
     # ".../Chimera Updated/Chimera Updated.mp4"): show those creatures' full folder paths.
-    groups: dict[tuple[str, str, tuple[str, ...]], list[dict[str, Any]]] = {}
+    groups: dict[tuple[str, str, str, tuple[str, ...]], list[dict[str, Any]]] = {}
     for creature in library.values():
-        groups.setdefault((creature["kind"], creature["name"].lower(), tuple(creature["where"])), []).append(creature)
+        groups.setdefault((creature["kind"], creature["campaign"], creature["name"].lower(), tuple(creature["where"])),
+                          []).append(creature)
     for clash in (group for group in groups.values() if len(group) > 1):
         for creature in clash:
             entry = CLIPS.entries[creature["slug"]]
-            creature["where"] = [" ".join(folder.replace("_", " ").split()) for folder in entry.folders] or ["(top level)"]
+            folders = entry.folders[1:] if creature["campaign"] else entry.folders
+            creature["where"] = [" ".join(folder.replace("_", " ").split()) for folder in folders] or ["(top level)"]
     # slots.json may also name a creature ("Goblin Warrior": 2) instead of giving its full slug;
     # that applies to every creature with that name that has no slot of its own.
     by_name = {key.lower(): value for key, value in slots.items() if key not in library and "/" not in key}
@@ -269,6 +288,11 @@ class Combatant(BaseModel):
     kind: Literal["character", "monster"]
     label: str                      # "Goblin 2" - unique within the encounter
     initiative: float | None = None
+    dead: bool = False              # dead monsters lose their turns; dead characters keep them (death saves)
+
+    @property
+    def skipped(self) -> bool:
+        return self.dead and self.kind == "monster"
 
 
 class Encounter(BaseModel):
@@ -281,6 +305,7 @@ class SavedState(BaseModel):
     encounter: Encounter = Encounter()
     recent: list[str] = []            # most recently added slugs, newest first
     display_mode: str | None = None   # monitor | fan (old files: flat | polar); None = config default
+    hdmi_rotation: int | None = None  # degrees clockwise; None = config default
 
 
 class EncounterStore:
@@ -297,6 +322,8 @@ class EncounterStore:
         self.recent = [slug for slug in saved.recent if slug in self.library]
         self.display_mode: str = (display_mode_from(saved.display_mode)
                                   or display_mode_from(CONFIG["default_display_mode"]) or "monitor")
+        self.hdmi_rotation: int = rotation_from(saved.hdmi_rotation if saved.hdmi_rotation is not None
+                                                else CONFIG["hdmi_rotation"])
         self.sockets: set[WebSocket] = set()
         self.lock = asyncio.Lock()
 
@@ -318,7 +345,8 @@ class EncounterStore:
         return saved
 
     def _save(self) -> None:
-        saved = SavedState(encounter=self.encounter, recent=self.recent, display_mode=self.display_mode)
+        saved = SavedState(encounter=self.encounter, recent=self.recent, display_mode=self.display_mode,
+                           hdmi_rotation=self.hdmi_rotation)
         CONFIG["state_file"].write_text(saved.model_dump_json(indent=2))
 
     def active(self) -> Combatant | None:
@@ -352,6 +380,7 @@ class EncounterStore:
                 "fan": self.fan_status(),
                 "needs_slots": any(d.needs_slot for d in self.drivers),
                 "display_mode": self.display_mode,
+                "hdmi_rotation": self.hdmi_rotation,
                 "has_fan": self.has_fan,
                 "hdmi_shows": self.hdmi_shows,
                 "clips": self.clip_status()}
@@ -637,10 +666,19 @@ async def periodic_rescan() -> None:
             log.error("Periodic rescan failed: %s", error)
 
 
-async def rescan() -> int:
+async def rescan(renamed: dict[str, str] | None = None, moved: dict[str, str] | None = None) -> int:
+    """Re-read the library. `renamed` (old slug -> new slug, after moving files) keeps those
+    creatures in the fight and the recent list instead of dropping them; `moved` is their
+    files (old path -> new path)."""
     library = await build_library()
     async with store.lock:
-        fingerprint = lambda lib: {k: (v["name"], v["tags"], v["slot"], v["video_url"])
+        if renamed:
+            for combatant in store.encounter.order:
+                combatant.slug = renamed.get(combatant.slug, combatant.slug)
+            store.recent = [renamed.get(slug, slug) for slug in store.recent]
+            for driver in store.drivers:
+                driver.rename_slug(renamed, moved or {})
+        fingerprint = lambda lib: {k: (v["name"], v["tags"], v["slot"], v["video_url"], v["campaign"])
                                    for k, v in lib.items()}
         changed = fingerprint(library) != fingerprint(store.library)
         store.library = library
@@ -649,6 +687,8 @@ async def rescan() -> int:
         if store.encounter.active_index is not None and \
                 store.encounter.active_index >= len(store.encounter.order):
             store.encounter.active_index = 0 if store.encounter.order else None
+        if renamed:
+            store._save()
     if changed:
         await store.broadcast({"type": "library_changed"})
     await store.broadcast(store.snapshot())
@@ -780,6 +820,29 @@ async def set_initiative(request: InitiativeRequest):
     return store.snapshot()
 
 
+def step_turn(encounter: Encounter, direction: int) -> None:
+    """Move the turn one creature forward (1) or back (-1), passing over dead monsters and
+    counting rounds at the top of the order. If everyone left is a dead monster, plain step.
+    Going back stops at the start of round 1."""
+    order = encounter.order
+    if not any(not c.skipped for c in order):
+        candidates = range(1, 2)
+    else:
+        candidates = range(1, len(order) + 1)
+    index, round_ = encounter.active_index, encounter.round
+    for _ in candidates:
+        index += direction
+        if index >= len(order):
+            index, round_ = 0, round_ + 1
+        elif index < 0:
+            if round_ <= 1:
+                return                          # nothing earlier than the first turn
+            index, round_ = len(order) - 1, round_ - 1
+        if not order[index].skipped or len(candidates) == 1:
+            break
+    encounter.active_index, encounter.round = index, round_
+
+
 def sort_order(encounter: Encounter, active: Combatant | None) -> None:
     """Highest initiative first; ties keep their current order; blanks sink to the bottom."""
     encounter.order.sort(key=lambda c: (c.initiative is None, -(c.initiative or 0)))
@@ -805,11 +868,11 @@ async def next_turn():
         if starting:
             sort_order(encounter, None)       # entered initiative scores set the order
             encounter.active_index, encounter.round = 0, 1
+            if encounter.order[0].skipped:    # a dead monster at the top
+                step_turn(encounter, 1)
+                encounter.round = 1
         else:
-            encounter.active_index += 1
-            if encounter.active_index >= len(encounter.order):
-                encounter.active_index = 0
-                encounter.round += 1
+            step_turn(encounter, 1)
         await store.commit()
     if starting:
         store.start_fan_sync()        # upload any creature not on the fan yet
@@ -822,11 +885,23 @@ async def previous_turn():
         encounter = store.encounter
         if encounter.active_index is None:
             raise HTTPException(400, "Fight has not started")
-        if encounter.active_index > 0:
-            encounter.active_index -= 1
-        elif encounter.round > 1:
-            encounter.active_index = len(encounter.order) - 1
-            encounter.round -= 1
+        step_turn(encounter, -1)
+        await store.commit()
+    return store.snapshot()
+
+
+class DeadRequest(BaseModel):
+    uid: str
+    dead: bool = True
+
+
+@app.post("/api/dead")
+async def set_dead(request: DeadRequest):
+    """Mark a combatant dead (or alive again). Dead monsters are skipped by Next/Prev;
+    dead characters still get their turn. A monster killed on its own turn keeps the
+    turn until Next."""
+    async with store.lock:
+        store.encounter.order[store.index_of(request.uid)].dead = request.dead
         await store.commit()
     return store.snapshot()
 
@@ -959,12 +1034,27 @@ async def set_display_mode(request: DisplayRequest):
     return store.snapshot()
 
 
+class RotationRequest(BaseModel):
+    degrees: Literal[0, 90, 180, 270]
+
+
+@app.post("/api/hdmi/rotation")
+async def set_hdmi_rotation(request: RotationRequest):
+    """Turn the HDMI page clockwise (90 = a monitor mounted in portrait). The kiosk follows at once."""
+    async with store.lock:
+        store.hdmi_rotation = request.degrees
+        store._save()
+        await store.broadcast(store.snapshot())
+    return store.snapshot()
+
+
 @app.put("/api/upload")
 async def upload_clip(request: Request, kind: str, filename: str, name: str = "",
-                      tags: str = "", notes: str = ""):
+                      tags: str = "", notes: str = "", campaign: str = ""):
     """
     Body: the raw square MP4. Query: kind (character|monster), filename (original name,
-    for the extension and name guessing), optional name, tags (comma-separated), notes.
+    for the extension and name guessing), optional name, tags (comma-separated), notes,
+    campaign (characters only: saved in characters/<campaign>/).
     Header X-Upload-Password if upload_password is set.
 
     The file is written to its own folder in quarantine/ (outside media/) and only a rebuilt
@@ -977,6 +1067,8 @@ async def upload_clip(request: Request, kind: str, filename: str, name: str = ""
         raise HTTPException(401, "Upload password required")
     if kind not in KIND_FOLDERS:
         raise HTTPException(400, "Choose Characters or Monsters")
+    if kind == "character":
+        campaign = known_campaign(campaign)                              # before receiving anything
     if Path(filename).suffix.lower() not in UPLOAD_EXTENSIONS:          # before receiving anything
         raise HTTPException(400, f"{filename}: only MP4 files ({', '.join(UPLOAD_EXTENSIONS)}) can be uploaded")
     limit = int(float(CONFIG["upload_max_mb"]) * 1_000_000)
@@ -1000,7 +1092,7 @@ async def upload_clip(request: Request, kind: str, filename: str, name: str = ""
             result = await process_upload(
                 CLIPS, incoming, kind=kind, filename=filename, name=name.strip() or None,
                 tags=[t.strip() for t in tags.split(",") if t.strip()], notes=notes.strip(),
-                settings=UPLOAD_CHECKS)
+                settings=UPLOAD_CHECKS, campaign=campaign)
     except UploadError as error:
         log.warning("Upload refused: %s (%s, %d bytes): %s", filename, request.client.host if request.client
                     else "?", received, error)
@@ -1014,9 +1106,76 @@ async def upload_clip(request: Request, kind: str, filename: str, name: str = ""
         shutil.rmtree(folder, ignore_errors=True)     # the quarantine folder, whatever happened
     log.info("Uploaded %s (%s)%s", result.name, result.kind,
              " - replaced the old clip" if result.replaced else "")
-    THUMB_CACHE.joinpath(KIND_FOLDERS[result.kind], f"{result.name}.jpg").unlink(missing_ok=True)
+    THUMB_CACHE.joinpath(KIND_FOLDERS[result.kind], f"{result.slug.split('/', 1)[1]}.jpg").unlink(missing_ok=True)
     await rescan()                    # the new clip shows up in every open tracker
     return result.as_dict()
+
+
+def known_campaign(raw: str) -> str:
+    """A usable campaign name, spelled like an existing campaign that differs only in case."""
+    try:
+        campaign = clean_campaign(raw)
+    except UploadError as error:
+        raise HTTPException(400, str(error))
+    existing = {campaign_of(entry).lower(): campaign_of(entry) for entry in CLIPS.entries.values()}
+    return existing.get(campaign.lower(), campaign) if campaign else ""
+
+
+class CampaignRequest(BaseModel):
+    slug: str
+    campaign: str = ""          # "" = not in a campaign (straight in characters/)
+
+
+@app.post("/api/campaign")
+async def set_campaign(request: CampaignRequest):
+    """
+    Move a character into a campaign folder: characters/<campaign>/<file>, with its thumbnail
+    and .json sidecar. It keeps its place in the fight, and the fan keeps its uploaded copy.
+    Local library only: for a cloud library, move the files in the cloud folder.
+    """
+    entry = CLIPS.entries.get(request.slug)
+    if entry is None or entry.kind != "character" or entry.clip is None:
+        raise HTTPException(404, "Unknown character")
+    if not isinstance(CLIPS, LocalStore):
+        raise HTTPException(400, "Campaigns of a cloud library are its folders: move the files there, then rescan")
+    campaign = known_campaign(request.campaign)
+    if campaign == campaign_of(entry):
+        return {"slug": entry.slug, "campaign": campaign}
+    kind_folder = KIND_FOLDERS["character"]
+    new_stem = f"{campaign}/{entry.name_stem}" if campaign else entry.name_stem
+    new_slug = f"character/{new_stem}"
+    if new_slug in CLIPS.entries:
+        where = f"in {campaign}" if campaign else "with no campaign"
+        raise HTTPException(409, f"There is already a character called {entry.name_stem} {where}")
+    clip_folder = entry.clip.path.rsplit("/", 1)[0]
+    target_folder = f"{kind_folder}/{campaign}" if campaign else kind_folder
+    # The clip and the sidecars next to it (an image in a thumbnails/ tree stays where it is).
+    moves = {relative: f"{target_folder}/{relative.rsplit('/', 1)[1]}"
+             for relative in (entry.clip.path, entry.image, entry.meta_file)
+             if relative and relative.rsplit("/", 1)[0] == clip_folder}
+    for target in moves.values():
+        if CLIPS.local_file(target).exists():
+            raise HTTPException(409, f"{target} already exists")
+
+    def move_files() -> None:
+        CLIPS.local_file(target_folder).mkdir(parents=True, exist_ok=True)
+        for source, target in moves.items():
+            os.rename(CLIPS.local_file(source), CLIPS.local_file(target))
+        folder = CLIPS.local_file(clip_folder)                 # tidy up an emptied campaign folder
+        top = CLIPS.local_file(kind_folder)
+        while folder != top and top in folder.parents and not any(folder.iterdir()):
+            folder.rmdir()
+            folder = folder.parent
+        cached = THUMB_CACHE / kind_folder / f"{entry.stem}.jpg"
+        if cached.exists():
+            moved = THUMB_CACHE / kind_folder / f"{new_stem}.jpg"
+            moved.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(cached, moved)
+
+    await asyncio.to_thread(move_files)
+    log.info("Moved %s to %s", entry.slug, f"campaign {campaign}" if campaign else "no campaign")
+    await rescan({entry.slug: new_slug}, moves)
+    return {"slug": new_slug, "campaign": campaign}
 
 
 @app.get("/api/upload/settings")
