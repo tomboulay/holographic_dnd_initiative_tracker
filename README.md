@@ -1,12 +1,20 @@
 # Holo Initiative
 
 A drag-and-drop D&D initiative tracker running on a Raspberry Pi. Whoever's
-turn it is appears on the HD42 hologram fan (through the `holoscope` Wi-Fi driver, or a
-**USB** / **Wi-Fi** driver: see [Connecting the fan](#connecting-the-fan)) or on a monitor
-plugged into the Pi's HDMI port. Each creature has one **square** clip (e.g. 1024×1024): the
+turn it is appears on a [Holofex HoloXG2C 42 cm hologram fan](https://holofex.com/en-us/products/holoxg2c-42cm-cover)
+("HD42" in this README and the code), or on a monitor plugged into the Pi's HDMI port. The
+fan is driven over Wi-Fi by the `holoscope` driver (other **USB** / **Wi-Fi** drivers are
+there too: see [Connecting the fan](#connecting-the-fan)). Each creature has one **square** clip (e.g. 1024×1024): the
 fan converts it itself, and the monitor shows it as it is. The header's **Display** switch
 picks where each turn plays. New clips can be added from the **Upload** tab. Clips can live
 on the Pi or in **Google Drive** and other clouds (see [Clips in Google Drive](#clips-in-google-drive)).
+
+**Hardware it was built for**
+- **Fan:** [Holofex HoloXG2C, 42 cm](https://holofex.com/en-us/products/holoxg2c-42cm-cover), the model the `holoscope` driver and the
+  protocol notes in [Connecting the fan](#connecting-the-fan) were worked out on. Other Holofex
+  fans that use the Holoscope app may work the same way, but haven't been tested.
+- **Raspberry Pi** 4 or 5 running Raspberry Pi OS (64-bit, with desktop), on the same Wi-Fi as the fan.
+- **Optional:** a monitor or TV on the Pi's HDMI port, and a laptop, tablet or phone to run the fight.
 
 ```
  Laptop / iPad (any browser)                Raspberry Pi                         Outputs
@@ -287,9 +295,9 @@ curl -X POST localhost:8000/api/fan/test -H 'content-type: application/json' -d 
 journalctl -u holo-initiative -f
 ```
 
-### HD42 fan / Holoscope app (decoded)
+### Holofex HoloXG2C (HD42) / Holoscope app (decoded)
 
-The HD42 fan's protocol has been worked out from captures of the Holoscope app, and the
+The [HoloXG2C](https://holofex.com/en-us/products/holoxg2c-42cm-cover) fan's protocol has been worked out from captures of the Holoscope app, and the
 `holoscope` driver speaks it:
 - The fan never accepts connections. **The controller is the server**: the app (or the Pi)
   broadcasts `"<its IP>HS"` on UDP 8988, and the fan connects back on TCP 6666.
@@ -469,7 +477,8 @@ A creature's slug is `monster/<file name without .mp4>`.
 
 ## Disclaimer
 
-Not affiliated with or endorsed by Holofex or the makers of the HD42 fan or the Holoscope app.
+Not affiliated with or endorsed by Holofex (maker of the HoloXG2C fan) or the makers of the
+Holoscope app.
 The fan protocol notes and the `holoscope` driver come from observing the app's own traffic to
 a fan the author owns, for interoperability. Use them at your own risk; they may stop working
 with a firmware update. "D&D" and "Dungeons & Dragons" are trademarks of Wizards of the Coast;
