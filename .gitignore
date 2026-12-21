@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# Runtime state written by the server / tools (machine-specific, never committed)
+state.json
+slots.json
+fan_clips.json
+*.log
+cloud_cache/
+quarantine/
+config.yaml.bak*
+
+# Clip library: nothing under media/ is committed except the one demo clip
+# that plays between fights. Your own clips, thumbnails and sidecars stay local.
+media/*
+!media/static/
+media/static/*
+!media/static/magical_mote_1024.mp4
+
+# Deploy bundles
+*.zip
+*.tgz

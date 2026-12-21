@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Display</title>
+<!--
+  The monitor output. On the Pi, Chromium shows this page full-screen (kiosk) on HDMI.
+  It plays the active combatant's square clip, letterboxed, with the creature's name and
+  "Next: <name>" underneath, crossfades on each turn, and preloads whoever is next. (The hologram fan gets the same
+  square clip through its own driver, e.g. holoscope, not through this page.)
+
+  With the tracker's Display switch on Hologram, this screen follows hdmi_in_hologram in
+  config.yaml: black (off), the between-fights clip (static), or the clip too (mirror).
+
+  URL options:
+    ?label=0                   hide the name caption (and the Next line)
+    ?next=0                    hide only the "Next: <name>" line
+    ?mask=1                    crop to a circle
+    ?debug=1                   show the clip and the screen's real pixel size
+  Idle: the library's idle clip (media/static/ or idle.mp4), else black.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
+  #stage { position: fixed; inset: 0; }
+  video { position: absolute; opacity: 0; transition: opacity .4s ease; }
+  video.on { opacity: 1; }
+  #preload { display: none; }
+
+  /* centred square, letterboxed */
+  .disc { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+          width: min(100vw, 100vh); height: min(100vw, 100vh); }
+  .disc.masked { border-radius: 50%; overflow: hidden; }
+  video { inset: 0; width: 100%; height: 100%; object-fit: contain; }
+
+  .label { position: fixed; left: 0; right: 0; bottom: 5vh; text-align: center; color: #fff;
+           font: 600 clamp(16px, 5vmin, 56px) "Iowan Old Style", Palatino, Georgia, serif;
+           text-shadow: 0 0 12px rgba(0,0,0,.9); opacity: 0; transition: opacity .4s; }
+  .label.on { opacity: .92; }
+  .label.character { color: #7fe6cc; }
+  .label.monster { color: #ff8f8f; }
+  .label .why { display: block; font: 500 clamp(12px, 2.2vmin, 22px) system-ui, sans-serif; color: #f2c14e; }
+  .label .next { display: block; margin-top: .35em; font: 500 clamp(12px, 2.6vmin, 28px) system-ui, sans-serif;
+                 color: #c9cede; letter-spacing: .02em; }
+  .label .next b { font-weight: 650; }
+  .label .next b.character { color: #7fe6cc; }
+  .label .next b.monster { color: #ff8f8f; }
+
+  #debug { position: fixed; right: 8px; bottom: 8px; font: 12px/1.4 ui-monospace, monospace; color: #0f0;
+           background: rgba(0,0,0,.7); padding: 6px 8px; display: none; white-space: pre; }
+  body.debug #debug { display: block; }
+</style>
+</head>
+<body>
+<div id="stage"><div class="disc" id="disc">
+  <video id="a" muted loop playsinline preload="auto"></video>
+  <video id="b" muted loop playsinline preload="auto"></video>
+</div></div>
+<div class="label" id="label"></div>
+<video id="preload" muted preload="auto"></video>
+<div id="debug"></div>
+<script>
+const params = new URLSearchParams(location.search);
+const showLabel = params.get("label") !== "0";
+const showNext = params.get("next") !== "0";
+if (params.get("mask") === "1") document.getElementById("disc").classList.add("masked");
+if (params.get("debug") === "1") document.body.classList.add("debug");
+
+let library = {};
+let idle = null;                 // between-fights clip URL
+let lastState = null;
+let currentUrl;
+let front = document.getElementById("a");
+let back = document.getElementById("b");
+const preloader = document.getElementById("preload");
+
+async function loadLibrary() {
+  const data = await (await fetch("/api/library")).json();
+  library = Object.fromEntries(data.creatures.map(c => [c.slug, c]));
+  idle = data.idle || null;
+}
+
+/** Crossfade to a clip with two stacked <video> elements. url=null fades to black. */
+function play(url) {
+  if (url === currentUrl) return;
+  currentUrl = url;
+  if (!url) { front.classList.remove("on"); back.classList.remove("on"); return; }
+  const incoming = back;
+  incoming.oncanplay = null;
+  incoming.src = url;
+  incoming.oncanplay = () => {
+    incoming.oncanplay = null;
+    if (currentUrl !== url) return;               // a newer turn arrived while loading
+    incoming.play().catch(() => {});
+    incoming.classList.add("on");
+    front.classList.remove("on");
+    const outgoing = front;
+    setTimeout(() => { if (outgoing !== front) outgoing.pause(); }, 450);
+    [front, back] = [incoming, outgoing];
+    updateDebug();
+  };
+  incoming.load();
+}
+
+/** Caption: the active creature's name, an optional warning, and "Next: <name>". */
+function setLabel(text, kind, why = "", next = null) {
+  const label = document.getElementById("label");
+  label.innerHTML = "";
+  if (text) label.append(text);
+  if (why) { const span = document.createElement("span"); span.className = "why"; span.textContent = why; label.append(span); }
+  if (next && showNext) {
+    const line = document.createElement("span");
+    line.className = "next";
+    const name = document.createElement("b");
+    name.className = next.kind;
+    name.textContent = next.label;
+    line.append("Next: ", name);
+    label.append(line);
+  }
+  label.className = `label ${kind || ""} ${showLabel && (text || why) ? "on" : ""}`;
+}
+
+function apply(state) {
+  lastState = state;
+  const order = state.encounter.order;
+  const index = order.findIndex(c => c.uid === state.active_uid);
+  if (index < 0) { play(idle); setLabel(""); updateDebug(); return; }
+  // Hologram mode: the fan shows the turn, not this screen.
+  if (state.hdmi_shows === "off") { play(null); setLabel(""); updateDebug(); return; }
+  if (state.hdmi_shows === "static") { play(idle); setLabel(""); updateDebug(); return; }
+  const active = order[index];
+  const info = library[active.slug];
+  if (!info) { loadLibrary().then(() => apply(state)); return; }
+  const url = info.video_url;
+  play(url);
+  const following = order[(index + 1) % order.length];        // wraps to the top of the next round
+  setLabel(active.label, active.kind, url ? "" : "no clip", following.uid !== active.uid ? following : null);
+  const upcoming = library[following.slug];
+  const nextUrl = upcoming && upcoming.video_url;
+  if (nextUrl && preloader.getAttribute("src") !== nextUrl) { preloader.src = nextUrl; preloader.load(); }
+  updateDebug();
+}
+
+function updateDebug() {
+  if (!document.body.classList.contains("debug")) return;
+  const v = front;
+  document.getElementById("debug").textContent =
+    `display ${lastState ? lastState.display_mode : "-"}  hdmi ${lastState ? lastState.hdmi_shows : "-"}\n` +
+    `screen ${innerWidth}×${innerHeight} css px, ${Math.round(innerWidth * devicePixelRatio)}×${Math.round(innerHeight * devicePixelRatio)} device px\n` +
+    `clip ${v.videoWidth || "-"}×${v.videoHeight || "-"}  ${currentUrl ? decodeURIComponent(currentUrl.split("/").pop()) : "(none)"}`;
+}
+addEventListener("resize", updateDebug);
+
+function connect() {
+  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.type === "state") apply(message);
+    else if (message.type === "library_changed") loadLibrary().then(() => lastState && apply(lastState));
+  };
+  socket.onclose = () => setTimeout(connect, 1500);
+}
+
+loadLibrary().then(connect);
+</script>
+</body>
+</html>

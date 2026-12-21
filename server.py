@@ -1,0 +1,1043 @@
+"""
+Holo Initiative - drag-and-drop D&D initiative tracker whose active combatant
+plays on a hologram fan, or full-screen on a monitor on the Raspberry Pi's HDMI port.
+
+Run:  python3 server.py              (reads config.yaml next to this file)
+Open: http://<pi>.local:8000/        tracker (laptop / tablet)
+      http://localhost:8000/holo     monitor output - Chromium kiosk on the Pi's HDMI port
+
+One square clip per creature. The fan driver (holoscope, USB, Wi-Fi...: see
+config.yaml, drivers.py and README "Connecting the fan") gets the same square
+clip the monitor shows. The tracker's Display switch picks where each turn
+plays: Monitor (HDMI) or Hologram (the fan). New clips can be uploaded from
+the tracker's Upload tab.
+
+All browsers stay in sync over a WebSocket.
+
+Clip library: a local folder (media/) or a cloud folder such as Google Drive
+(storage: in config.yaml; see storage.py and README "Clips in Google Drive").
+Either way the layout is:
+characters/<Name>.mp4
+monsters/<Name>.mp4              e.g. "Adult Red Dragon.mp4", "goblin_boss.mp4"
+idle.mp4                         optional, plays between fights
+Optional sidecars next to a clip:
+  <Name>.png|jpg|webp            thumbnail (otherwise generated on demand by ffmpeg)
+  <Name>.json                    {"name": "...", "tags": ["undead", "CR 5"], "notes": "AC 15 · HP 45"}
+Tags are searchable, so "undead" or "cr 5" finds matching monsters.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import logging
+import re
+import shutil
+import subprocess
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import quote
+
+import uvicorn
+import yaml
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from drivers import Creature, HoloDriver, StepDriver, build_drivers
+from storage import ClipEntry, ClipStore, build_store
+from quarantine import UPLOAD_EXTENSIONS, CheckSettings, empty_quarantine, make_quarantine_folder
+from uploads import UploadError, process_upload
+
+APP_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = APP_DIR / "config.yaml"
+KIND_FOLDERS = {"character": "characters", "monster": "monsters"}
+RECENT_LIMIT = 24
+MAX_ADD_COUNT = 20
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("holo")
+
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+def load_config() -> dict[str, Any]:
+    config = (yaml.safe_load(CONFIG_PATH.read_text()) if CONFIG_PATH.exists() else None) or {}
+    config.setdefault("media_root", "./media")
+    config.setdefault("thumb_cache", "./media/.thumbs")
+    config.setdefault("state_file", "./state.json")
+    config.setdefault("host", "0.0.0.0")
+    config.setdefault("port", 8000)
+    config.setdefault("thumbnail_workers", 2)   # concurrent ffmpeg jobs; keep low on a Pi
+    config.setdefault("slots_file", "./slots.json")
+    config.setdefault("drivers", [{"type": "hdmi"}])
+    config.setdefault("default_display_mode", "monitor")  # where turns play until someone flips the switch
+    config.setdefault("hdmi_in_hologram", "off")        # monitor during Hologram turns: off | static | mirror
+    config.setdefault("upload_max_mb", 1024)
+    config.setdefault("quarantine_dir", "./quarantine")  # uploads wait here (outside media/) until checked
+    config.setdefault("upload_password", "")            # set to require a password on the Upload tab
+    for key in ("media_root", "thumb_cache", "state_file", "slots_file", "quarantine_dir"):
+        path = Path(config[key]).expanduser()
+        config[key] = path if path.is_absolute() else (APP_DIR / path).resolve()
+    return config
+
+
+CONFIG = load_config()
+THUMB_CACHE: Path = CONFIG["thumb_cache"]
+CLIPS: ClipStore = build_store(CONFIG, APP_DIR)
+IS_CLOUD = CLIPS.backend != "local"
+RESCAN_MINUTES = float((CONFIG.get("storage") or {}).get("rescan_minutes", 15 if IS_CLOUD else 0))
+DISPLAY_MODES = ("monitor", "fan")
+_OLD_DISPLAY_MODES = {"flat": "monitor", "polar": "fan"}     # names used before polar clips were dropped
+
+
+def display_mode_from(value: Any) -> str | None:
+    """'monitor' | 'fan' (also the old 'flat' | 'polar'), else None."""
+    value = _OLD_DISPLAY_MODES.get(str(value).lower(), str(value).lower())
+    return value if value in DISPLAY_MODES else None
+
+QUARANTINE_DIR: Path = CONFIG["quarantine_dir"]
+UPLOAD_CHECKS = CheckSettings.from_config(CONFIG)
+
+
+# --------------------------------------------------------------------------
+# Creature library
+# --------------------------------------------------------------------------
+def display_name_from_stem(stem: str) -> str:
+    """
+    File names are the monster names. Keep them as written ("Mind Flayer (Arcanist)",
+    "Half-Dragon", "Beholder's Spawn"); only tidy all-lowercase snake_case names
+    such as "goblin_boss" -> "Goblin Boss".
+    """
+    name = stem.replace("_", " ").strip().rstrip(".").strip() or stem
+    name = " ".join(name.split())
+    if name == name.lower():
+        name = " ".join(word[:1].upper() + word[1:] for word in name.split(" "))
+    return name
+
+
+_BOOK_YEAR = re.compile(r"(19|20)\d\d")
+
+
+def folder_context(entry: ClipEntry, name: str) -> list[str]:
+    """
+    Short labels from a nested clip's folders, shown under the name and searchable:
+    "Monster_Manual_2014/D/Devils/Erinyes/Erinyes Old/Erinyes" -> ["2014", "Devils", "Old"].
+    Drops A-Z index folders and the creature's own folder; a book folder becomes its year.
+    """
+    labels: list[str] = []
+    name_key = name.lower()
+    for position, folder in enumerate(entry.folders):
+        label = " ".join(folder.replace("_", " ").split())
+        if len(label) == 1 and label.isalpha():
+            continue                                              # A-Z index folders
+        if position == 0 and (year := _BOOK_YEAR.search(label)) and "manual" in label.lower():
+            label = year.group(0)
+        lowered = label.lower()
+        if lowered == name_key:
+            continue
+        if name_key in lowered:                                   # "Erinyes Old" -> "Old"
+            label = " ".join(re.sub(re.escape(name), " ", label, flags=re.I).split())
+            if not label:
+                continue
+        if label not in labels:
+            labels.append(label)
+    return labels
+
+
+def load_slots() -> dict[str, int]:
+    """slots.json (written by tools/prepare_fan_storage.py): creature slug -> playlist slot."""
+    slots_file: Path = CONFIG["slots_file"]
+    if not slots_file.exists():
+        return {}
+    data = json.loads(slots_file.read_text())
+    slots = {str(k): int(v) for k, v in data.get("slots", {}).items()}
+    if data.get("idle_slot") is not None:
+        slots["__idle__"] = int(data["idle_slot"])
+    return slots
+
+
+async def build_library() -> dict[str, dict[str, Any]]:
+    """
+    Returns {slug: creature} from the clip store's listing. slug = "<kind>/<file stem>",
+    so a character and a monster may share a file name. No video is read here:
+    thumbnails are made lazily by /thumb and clips are fetched when needed.
+    """
+    entries = await CLIPS.refresh()
+    slots = load_slots()
+    library: dict[str, dict[str, Any]] = {}
+    for slug, entry in entries.items():
+        if entry.kind == "idle":
+            continue
+        meta = CLIPS.read_meta(entry)
+        name = meta.get("name") or display_name_from_stem(entry.name_stem)
+        library[slug] = {
+            "slug": slug,
+            "kind": entry.kind,
+            "name": name,
+            "where": folder_context(entry, name),     # folders of a nested library, e.g. ["2014", "Devils", "Old"]
+            "tags": [str(tag) for tag in meta.get("tags", [])],
+            "notes": meta.get("notes", ""),
+            "video_url": media_url(entry.clip.path) if entry.clip else None,
+            "thumb_url": f"/thumb/{entry.kind}/{quote(entry.stem, safe='/')}",
+            "slot": slots.get(slug),
+        }
+    # Same name and same short folder labels (e.g. ".../Chimera Updated.mp4" next to
+    # ".../Chimera Updated/Chimera Updated.mp4"): show those creatures' full folder paths.
+    groups: dict[tuple[str, str, tuple[str, ...]], list[dict[str, Any]]] = {}
+    for creature in library.values():
+        groups.setdefault((creature["kind"], creature["name"].lower(), tuple(creature["where"])), []).append(creature)
+    for clash in (group for group in groups.values() if len(group) > 1):
+        for creature in clash:
+            entry = CLIPS.entries[creature["slug"]]
+            creature["where"] = [" ".join(folder.replace("_", " ").split()) for folder in entry.folders] or ["(top level)"]
+    # slots.json may also name a creature ("Goblin Warrior": 2) instead of giving its full slug;
+    # that applies to every creature with that name that has no slot of its own.
+    by_name = {key.lower(): value for key, value in slots.items() if key not in library and "/" not in key}
+    if by_name:
+        for creature in library.values():
+            if creature["slot"] is None:
+                creature["slot"] = by_name.get(creature["name"].lower())
+    log.info("Library (%s): %d characters, %d monsters", CLIPS.backend,
+             sum(c["kind"] == "character" for c in library.values()),
+             sum(c["kind"] == "monster" for c in library.values()))
+    return library
+
+
+def media_url(relative: str) -> str:
+    return "/media/" + quote(relative, safe="/")
+
+
+def idle_entry() -> ClipEntry | None:
+    return CLIPS.entries.get("__idle__")
+
+
+thumbnail_semaphore: asyncio.Semaphore | None = None
+# For cloud clips without a supplied thumbnail, only the first few MB are fetched to grab a frame.
+# That works when the MP4 index (moov) is at the front - tools/publish_clips.py makes sure of it.
+THUMB_HEAD_BYTES = int(float(CONFIG.get("thumbnail_head_mb", 6)) * 1_000_000)
+
+
+async def thumbnail_for(kind: str, stem: str) -> Path | None:
+    """Supplied image > cached frame > new frame from the clip (or, in the cloud, its first few MB)."""
+    entry = CLIPS.entries.get(f"{kind}/{stem}")
+    if entry is None:
+        return None
+    if entry.image and CLIPS.local_file(entry.image).exists():
+        return CLIPS.local_file(entry.image)
+    cached = THUMB_CACHE / KIND_FOLDERS[kind] / f"{stem}.jpg"
+    if cached.exists():
+        return cached
+    if not shutil.which("ffmpeg"):
+        return None
+    async with thumbnail_semaphore:
+        if cached.exists():  # another request made it while we waited
+            return cached
+        try:
+            source = await CLIPS.video_head(entry, THUMB_HEAD_BYTES)
+        except Exception as error:  # noqa: BLE001
+            log.warning("No thumbnail source for %s: %s", entry.video, error)
+            return None
+        if source is None:
+            return None
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(ffmpeg_frame, source, cached)
+    return cached if cached.exists() else None
+
+
+def ffmpeg_frame(video: Path, target: Path) -> None:
+    for seek in ("1", "0"):  # very short clips have no frame at 1 s
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", seek, "-i", str(video),
+                        "-frames:v", "1", "-vf", "scale=200:-2", "-q:v", "4", str(target)],
+                       capture_output=True)
+        if target.exists():
+            return
+
+
+# --------------------------------------------------------------------------
+# Encounter state
+# --------------------------------------------------------------------------
+class Combatant(BaseModel):
+    uid: str = Field(default_factory=lambda: uuid.uuid4().hex[:10])
+    slug: str
+    kind: Literal["character", "monster"]
+    label: str                      # "Goblin 2" - unique within the encounter
+    initiative: float | None = None
+
+
+class Encounter(BaseModel):
+    order: list[Combatant] = []
+    active_index: int | None = None   # None = fight not started / cleared
+    round: int = 0
+
+
+class SavedState(BaseModel):
+    encounter: Encounter = Encounter()
+    recent: list[str] = []            # most recently added slugs, newest first
+    display_mode: str | None = None   # monitor | fan (old files: flat | polar); None = config default
+
+
+class EncounterStore:
+    def __init__(self, drivers: list[HoloDriver], library: dict[str, dict[str, Any]]) -> None:
+        self.drivers = drivers
+        self._shown_uid: str | None = "__startup__"   # forces a fan update at boot
+        self._fan_task: asyncio.Task | None = None
+        self._sync_lock = asyncio.Lock()
+        self._sync_again = False
+        self.downloading: set[str] = set()            # slugs being fetched from the cloud
+        self.library = library
+        saved = self._load()
+        self.encounter = saved.encounter
+        self.recent = [slug for slug in saved.recent if slug in self.library]
+        self.display_mode: str = (display_mode_from(saved.display_mode)
+                                  or display_mode_from(CONFIG["default_display_mode"]) or "monitor")
+        self.sockets: set[WebSocket] = set()
+        self.lock = asyncio.Lock()
+
+    def _load(self) -> SavedState:
+        state_file: Path = CONFIG["state_file"]
+        if not state_file.exists():
+            return SavedState()
+        try:
+            saved = SavedState.model_validate_json(state_file.read_text())
+        except Exception as error:  # noqa: BLE001
+            log.warning("Ignoring unreadable state file: %s", error)
+            return SavedState()
+        encounter = saved.encounter
+        active = encounter.order[encounter.active_index] if encounter.active_index is not None \
+            and 0 <= encounter.active_index < len(encounter.order) else None
+        encounter.order = [c for c in encounter.order if c.slug in self.library]
+        encounter.active_index = encounter.order.index(active) if active in encounter.order else \
+            (0 if active is not None and encounter.order else None)
+        return saved
+
+    def _save(self) -> None:
+        saved = SavedState(encounter=self.encounter, recent=self.recent, display_mode=self.display_mode)
+        CONFIG["state_file"].write_text(saved.model_dump_json(indent=2))
+
+    def active(self) -> Combatant | None:
+        index = self.encounter.active_index
+        return self.encounter.order[index] if index is not None else None
+
+    # ---- what goes where ---------------------------------------------------
+    @property
+    def has_fan(self) -> bool:
+        """Is a fan driver (holoscope, USB, Wi-Fi...) configured, besides the HDMI monitor?"""
+        return any(d.name != "hdmi" for d in self.drivers)
+
+    @property
+    def hdmi_shows(self) -> str:
+        """What the HDMI page does during a turn: clip | off (black) | static (between-fights clip)."""
+        if self.display_mode == "monitor" or not self.has_fan:   # no fan driver: the monitor always plays
+            return "clip"
+        setting = CONFIG.get("hdmi_in_hologram", "off")
+        setting = "off" if setting is False else str(setting).lower()     # YAML reads a bare off as False
+        return {"mirror": "clip", "static": "static"}.get(setting, "off")
+
+    @property
+    def fan_on(self) -> bool:
+        """Do the fan drivers get turns? The Display switch turns the fan on (Hologram) or off (Monitor)."""
+        return self.display_mode == "fan"
+
+    def snapshot(self) -> dict[str, Any]:
+        active = self.active()
+        return {"type": "state", "encounter": self.encounter.model_dump(),
+                "active_uid": active.uid if active else None, "recent": self.recent,
+                "fan": self.fan_status(),
+                "needs_slots": any(d.needs_slot for d in self.drivers),
+                "display_mode": self.display_mode,
+                "has_fan": self.has_fan,
+                "hdmi_shows": self.hdmi_shows,
+                "clips": self.clip_status()}
+
+    def needed_files(self, slug: str) -> list[str]:
+        entry = CLIPS.entries.get(slug)
+        return [entry.clip.path] if entry and entry.clip else []
+
+    def clip_status(self) -> dict[str, Any]:
+        """(Cloud) which fight clips aren't on the Pi yet."""
+        slugs = {c.slug for c in self.encounter.order if c.slug in CLIPS.entries}
+        missing = sorted(s for s in slugs
+                         if any(not CLIPS.is_local(path) for path in self.needed_files(s))) if IS_CLOUD else []
+        return {"cloud": IS_CLOUD,
+                "missing": missing,
+                "downloading": sorted(self.downloading),
+                "library": {**CLIPS.status, **CLIPS.cache_summary()}}
+
+    # ---- uploading clips to the fan (holoscope) ------------------------------
+    def start_fan_sync(self) -> None:
+        """Upload the fight's creatures that aren't on the fan yet (in the background)."""
+        if any(hasattr(d, "upload") for d in self.drivers):
+            asyncio.create_task(self.sync_fan())
+
+    async def sync_fan(self) -> None:
+        if self._sync_lock.locked():
+            self._sync_again = True
+            return
+        async with self._sync_lock:
+            self._sync_again = True
+            while self._sync_again:
+                self._sync_again = False
+                for driver in (d for d in self.drivers if hasattr(d, "upload")):
+                    await self._sync_driver(driver)
+
+    async def _sync_driver(self, driver: HoloDriver) -> None:
+        if not driver.connected.is_set():
+            await self.broadcast({"type": "notice", "error": True,
+                                  "message": "Fan not found: clips not uploaded (is it on? Holoscope app closed?)"})
+            return
+        try:
+            import holoscope_format
+        except ImportError as error:
+            await self.broadcast({"type": "notice", "error": True,
+                                  "message": f"Can't convert clips for the fan: {error} (pip install numpy pillow)"})
+            return
+        order = self.encounter.order
+        start = self.encounter.active_index or 0
+        slugs = list(dict.fromkeys(order[(start + i) % len(order)].slug for i in range(len(order))))
+        todo = []
+        for slug in slugs:
+            entry = CLIPS.entries.get(slug)
+            clip = entry.clip if entry else None
+            if clip is None:
+                continue
+            source = {"path": clip.path, "size": clip.size, "mtime": round(clip.mtime)}
+            if driver.fan_file_for(slug, source) is None:
+                todo.append((slug, clip, source))
+        options = driver.options
+        for number, (slug, clip, source) in enumerate(todo, 1):
+            name = self.library.get(slug, {}).get("name", slug)
+            await self.broadcast({"type": "notice", "message": f"Uploading {name} to the fan ({number}/{len(todo)})…"})
+            try:
+                local = await CLIPS.ensure_local(clip.path)
+                payload = await asyncio.to_thread(
+                    holoscope_format.encode_clip, local,
+                    float(options.get("fps", holoscope_format.DEFAULT_FPS)), bool(options.get("mirror", False)))
+                await driver.upload(payload, slug, name, source)
+            except Exception as error:  # noqa: BLE001
+                log.error("Upload of %s failed: %s", name, error)
+                await self.broadcast({"type": "notice", "error": True, "message": f"{name}: upload failed: {error}"})
+                if not driver.connected.is_set():
+                    return
+                continue
+            active = self.active()
+            if active is not None and active.slug == slug:       # its turn is now: show it
+                self._shown_uid = None
+                await self.commit()
+            else:
+                await self.broadcast({"type": "fan", "fan": self.fan_status()})
+        if todo:
+            await self.broadcast({"type": "notice", "message": f"Fan clips ready ({len(todo)} uploaded)"})
+
+    def fan_status(self) -> list[dict[str, Any]]:
+        return [{"driver": d.name, **d.status} for d in self.drivers]
+
+    def index_of(self, uid: str) -> int:
+        for index, combatant in enumerate(self.encounter.order):
+            if combatant.uid == uid:
+                return index
+        raise HTTPException(404, "Combatant not found")
+
+    def next_label(self, slug: str) -> str:
+        """First copy keeps the plain name; adding a second renames the first to 'X 1'.
+        Counts every combatant with that name, so two different "Bat" clips (e.g. the 2014
+        and 2025 books) become "Bat 1" and "Bat 2" as well."""
+        base = self.library[slug]["name"]
+        key = base.lower()
+        same = [c for c in self.encounter.order
+                if self.library.get(c.slug, {}).get("name", "").lower() == key]
+        if not same:
+            return base
+        for combatant in same:
+            if combatant.label == base:
+                combatant.label = f"{base} 1"
+        used = {c.label for c in self.encounter.order}
+        number = 2
+        while f"{base} {number}" in used:
+            number += 1
+        return f"{base} {number}"
+
+    def remember(self, slug: str) -> None:
+        self.recent = [slug] + [s for s in self.recent if s != slug]
+        self.recent = self.recent[:RECENT_LIMIT]
+
+    async def commit(self) -> None:
+        self._save()
+        CLIPS.pin({path for c in self.encounter.order for path in self.needed_files(c.slug)})
+        await self.broadcast(self.snapshot())
+        self.prefetch_upcoming()
+        active = self.active()
+        uid = active.uid if active else None
+        if uid != self._shown_uid:
+            self._shown_uid = uid
+            previous, self._fan_task = self._fan_task, None
+            self._fan_task = asyncio.create_task(self._update_fan(active, previous))
+
+    # ---- cloud prefetch ---------------------------------------------------
+    def prefetch(self, slug: str) -> None:
+        """Start downloading a creature's needed clips in the background (no-op if local or going)."""
+        if not IS_CLOUD or slug in self.downloading:
+            return
+        paths = [p for p in self.needed_files(slug) if not CLIPS.is_local(p)]
+        if paths:
+            asyncio.create_task(self._fetch(slug, paths))
+
+    async def _fetch(self, slug: str, paths: list[str]) -> None:
+        self.downloading.add(slug)
+        await self.broadcast(self.snapshot())
+        try:
+            for path in paths:
+                await CLIPS.ensure_local(path)
+        except Exception as error:  # noqa: BLE001
+            log.error("Download failed for %s: %s", slug, error)
+            await self.broadcast({"type": "notice", "error": True,
+                                  "message": f"Couldn't download {slug.split('/', 1)[-1]}: {error}"})
+        finally:
+            self.downloading.discard(slug)
+            await self.broadcast(self.snapshot())
+
+    def prefetch_upcoming(self) -> None:
+        """Everyone in the fight, active and next first, so turn changes never wait."""
+        order = self.encounter.order
+        if not order:
+            return
+        start = self.encounter.active_index or 0
+        for offset in range(len(order)):
+            self.prefetch(order[(start + offset) % len(order)].slug)
+
+    async def creature_for(self, combatant: Combatant | None) -> Creature | None:
+        """Turn a combatant (or None = idle) into what the drivers need."""
+        needs_file = any(getattr(d, "needs_file", False) for d in self.drivers)
+
+        async def path_of(entry: ClipEntry | None) -> Path | None:
+            """The fan drivers get the creature's square clip."""
+            clip = entry.clip if entry else None
+            if clip is None:
+                return None
+            if needs_file:
+                try:
+                    return await CLIPS.ensure_local(clip.path)
+                except Exception as error:  # noqa: BLE001
+                    log.error("Clip unavailable for fan driver: %s", error)
+                    return None
+            return CLIPS.local_file(clip.path) if CLIPS.is_local(clip.path) else None
+
+        if combatant is None:
+            entry = idle_entry()
+            slot = load_slots().get("__idle__")
+            if entry is None and slot is None:
+                return None
+            return Creature(slug="__idle__", name="Idle", kind="idle",
+                            video_path=await path_of(entry), slot=slot)
+        info = self.library[combatant.slug]
+        return Creature(slug=combatant.slug, name=combatant.label, kind=combatant.kind,
+                        video_path=await path_of(CLIPS.entries.get(combatant.slug)),
+                        slot=info.get("slot"))
+
+    async def _update_fan(self, active: Combatant | None, previous: asyncio.Task | None) -> None:
+        # Run fan updates in order: a slow USB copy must finish before the next starts.
+        if previous and not previous.done():
+            await previous
+        if self._fan_task is not None and asyncio.current_task() is not self._fan_task:
+            return   # a newer turn change is already queued; skip this stale one
+        creature = await self.creature_for(active)
+        jobs = []
+        for driver in self.drivers:
+            if driver.name != "hdmi" and not self.fan_on:
+                jobs.append(driver.off(creature if active is None else await self.creature_for(None)))
+            elif driver.name == "hdmi" and active is not None and self.hdmi_shows != "clip":
+                jobs.append(driver.off(None))
+            elif active is None:
+                jobs.append(driver.idle(creature))
+            else:
+                jobs.append(driver.show(creature))
+        await asyncio.gather(*jobs)
+        await self.broadcast({"type": "fan", "fan": self.fan_status()})
+
+    async def broadcast(self, message: dict[str, Any]) -> None:
+        text = json.dumps(message)
+        for socket in list(self.sockets):
+            try:
+                await socket.send_text(text)
+            except Exception:  # noqa: BLE001
+                self.sockets.discard(socket)
+
+
+# --------------------------------------------------------------------------
+# API models
+# --------------------------------------------------------------------------
+class AddRequest(BaseModel):
+    slug: str
+    position: int | None = None        # None = append
+    count: int = Field(1, ge=1, le=MAX_ADD_COUNT)
+    initiative: float | None = None
+
+
+class MoveRequest(BaseModel):
+    uid: str
+    position: int                      # index after the item is taken out
+
+
+class UidRequest(BaseModel):
+    uid: str
+
+
+class ResyncRequest(BaseModel):
+    slot: int
+
+
+class InitiativeRequest(BaseModel):
+    uid: str
+    initiative: float | None
+
+
+# --------------------------------------------------------------------------
+# App
+# --------------------------------------------------------------------------
+store: EncounterStore
+upload_slot: asyncio.Semaphore
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global store, thumbnail_semaphore, upload_slot
+    thumbnail_semaphore = asyncio.Semaphore(int(CONFIG["thumbnail_workers"]))
+    upload_slot = asyncio.Semaphore(1)             # check one upload at a time: gentle on the Pi
+    if leftovers := empty_quarantine(QUARANTINE_DIR):
+        log.info("Removed %d unfinished upload(s) from quarantine", leftovers)
+    for entry in CONFIG["drivers"] or []:          # holoscope: keep fan_clips.json next to this file
+        if entry.get("type") == "holoscope":
+            options = entry.setdefault("options", {}) or {}
+            entry["options"] = options
+            options["clip_map"] = str(APP_DIR / options.get("clip_map", "fan_clips.json"))
+    store = EncounterStore(build_drivers(CONFIG["drivers"]), await build_library())
+    log.info("Fan drivers: %s", ", ".join(d.name for d in store.drivers))
+    await store.commit()     # put the fan in the right state after a reboot mid-fight
+    rescanner = asyncio.create_task(periodic_rescan()) if RESCAN_MINUTES > 0 else None
+    yield
+    if rescanner:
+        rescanner.cancel()
+    for driver in store.drivers:
+        await driver.close()
+
+
+async def periodic_rescan() -> None:
+    """Pick up newly uploaded clips without anyone pressing ⟳."""
+    while True:
+        await asyncio.sleep(RESCAN_MINUTES * 60)
+        try:
+            await rescan()
+        except Exception as error:  # noqa: BLE001
+            log.error("Periodic rescan failed: %s", error)
+
+
+async def rescan() -> int:
+    library = await build_library()
+    async with store.lock:
+        fingerprint = lambda lib: {k: (v["name"], v["tags"], v["slot"], v["video_url"])
+                                   for k, v in lib.items()}
+        changed = fingerprint(library) != fingerprint(store.library)
+        store.library = library
+        store.encounter.order = [c for c in store.encounter.order if c.slug in library] \
+            if library else store.encounter.order      # never wipe the fight on an empty/failed listing
+        if store.encounter.active_index is not None and \
+                store.encounter.active_index >= len(store.encounter.order):
+            store.encounter.active_index = 0 if store.encounter.order else None
+    if changed:
+        await store.broadcast({"type": "library_changed"})
+    await store.broadcast(store.snapshot())
+    store.prefetch_upcoming()      # re-fetch fight clips that changed in the cloud
+    return len(library)
+
+
+app = FastAPI(title="Holo Initiative", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
+
+
+@app.api_route("/media/{relative:path}", methods=["GET", "HEAD"])
+async def media(relative: str):
+    """Serve a clip, fetching it from the cloud first if it isn't on the Pi yet."""
+    if CLIPS.lookup(relative) is None:      # only files in the library listing, nothing else on disk
+        raise HTTPException(404)
+    try:
+        path = await CLIPS.ensure_local(relative)
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(503, f"Clip not available: {error}")
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.get("/")
+async def tracker_page():
+    return FileResponse(APP_DIR / "static" / "index.html")
+
+
+@app.get("/holo")
+async def holo_page():
+    return FileResponse(APP_DIR / "static" / "holo.html")
+
+
+@app.get("/thumb/{kind}/{stem:path}")
+async def thumbnail(kind: str, stem: str):
+    if kind not in KIND_FOLDERS or any(part in ("", "..") or part.startswith(".") for part in stem.split("/")):
+        raise HTTPException(404)
+    path = await thumbnail_for(kind, stem)
+    if path is None:
+        raise HTTPException(404)
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/library")
+async def get_library():
+    idle = idle_entry()
+    return {"creatures": list(store.library.values()),
+            "idle": media_url(idle.clip.path) if idle and idle.clip else None,
+            "status": {**CLIPS.status, **CLIPS.cache_summary()}}
+
+
+@app.post("/api/library/rescan")
+async def rescan_library():
+    count = await rescan()
+    return {"count": count, "status": CLIPS.status}
+
+
+@app.post("/api/library/download")
+async def download_fight():
+    """Fetch every clip in the current fight now (before the session starts)."""
+    for combatant in store.encounter.order:
+        store.prefetch(combatant.slug)
+    return store.snapshot()
+
+
+@app.get("/api/state")
+async def get_state():
+    return store.snapshot()
+
+
+@app.post("/api/add")
+async def add_combatants(request: AddRequest):
+    async with store.lock:
+        if request.slug not in store.library:
+            raise HTTPException(404, f"Unknown creature '{request.slug}'")
+        encounter = store.encounter
+        position = len(encounter.order) if request.position is None else \
+            max(0, min(request.position, len(encounter.order)))
+        for offset in range(request.count):
+            combatant = Combatant(slug=request.slug, kind=store.library[request.slug]["kind"],
+                                  label=store.next_label(request.slug),
+                                  initiative=request.initiative)
+            encounter.order.insert(position + offset, combatant)
+        if encounter.active_index is not None and position <= encounter.active_index:
+            encounter.active_index += request.count   # same creature keeps the turn
+        store.remember(request.slug)
+        await store.commit()      # commit() also starts the clip download if it's in the cloud
+    if store.encounter.active_index is not None:
+        store.start_fan_sync()    # joined a running fight: upload it if needed
+    return store.snapshot()
+
+
+@app.post("/api/move")
+async def move_combatant(request: MoveRequest):
+    async with store.lock:
+        encounter = store.encounter
+        active = store.active()
+        combatant = encounter.order.pop(store.index_of(request.uid))
+        encounter.order.insert(max(0, min(request.position, len(encounter.order))), combatant)
+        if active is not None:  # the turn follows the creature, not the row
+            encounter.active_index = encounter.order.index(active)
+        await store.commit()
+    return store.snapshot()
+
+
+@app.post("/api/remove")
+async def remove_combatant(request: UidRequest):
+    async with store.lock:
+        encounter = store.encounter
+        index = store.index_of(request.uid)
+        encounter.order.pop(index)
+        if encounter.active_index is not None:
+            if not encounter.order:
+                encounter.active_index = None
+            elif index < encounter.active_index:
+                encounter.active_index -= 1
+            elif index == encounter.active_index and encounter.active_index >= len(encounter.order):
+                encounter.active_index = 0        # removed the last creature mid-turn: wrap
+                encounter.round += 1
+        await store.commit()
+    return store.snapshot()
+
+
+@app.post("/api/initiative")
+async def set_initiative(request: InitiativeRequest):
+    async with store.lock:
+        store.encounter.order[store.index_of(request.uid)].initiative = request.initiative
+        await store.commit()
+    return store.snapshot()
+
+
+def sort_order(encounter: Encounter, active: Combatant | None) -> None:
+    """Highest initiative first; ties keep their current order; blanks sink to the bottom."""
+    encounter.order.sort(key=lambda c: (c.initiative is None, -(c.initiative or 0)))
+    if active is not None:
+        encounter.active_index = encounter.order.index(active)
+
+
+@app.post("/api/sort")
+async def sort_by_initiative():
+    async with store.lock:
+        sort_order(store.encounter, store.active())
+        await store.commit()
+    return store.snapshot()
+
+
+@app.post("/api/next")
+async def next_turn():
+    async with store.lock:
+        encounter = store.encounter
+        if not encounter.order:
+            raise HTTPException(400, "Initiative is empty")
+        starting = encounter.active_index is None
+        if starting:
+            sort_order(encounter, None)       # entered initiative scores set the order
+            encounter.active_index, encounter.round = 0, 1
+        else:
+            encounter.active_index += 1
+            if encounter.active_index >= len(encounter.order):
+                encounter.active_index = 0
+                encounter.round += 1
+        await store.commit()
+    if starting:
+        store.start_fan_sync()        # upload any creature not on the fan yet
+    return store.snapshot()
+
+
+@app.post("/api/prev")
+async def previous_turn():
+    async with store.lock:
+        encounter = store.encounter
+        if encounter.active_index is None:
+            raise HTTPException(400, "Fight has not started")
+        if encounter.active_index > 0:
+            encounter.active_index -= 1
+        elif encounter.round > 1:
+            encounter.active_index = len(encounter.order) - 1
+            encounter.round -= 1
+        await store.commit()
+    return store.snapshot()
+
+
+@app.post("/api/activate")
+async def activate(request: UidRequest):
+    async with store.lock:
+        store.encounter.active_index = store.index_of(request.uid)
+        store.encounter.round = max(store.encounter.round, 1)
+        await store.commit()
+    return store.snapshot()
+
+
+@app.post("/api/clear")
+async def clear_initiative():
+    async with store.lock:
+        store.encounter = Encounter()
+        await store.commit()
+    return store.snapshot()
+
+
+class FanTestRequest(BaseModel):
+    slug: str | None = None     # test with a creature's clip/slot...
+    slot: int | None = None     # ...or a raw slot number
+
+
+@app.get("/api/fan/status")
+async def fan_status():
+    return {"drivers": store.fan_status()}
+
+
+@app.post("/api/fan/test")
+async def fan_test(request: FanTestRequest):
+    """Send one creature or slot to every driver without touching the fight."""
+    if request.slug:
+        if request.slug not in store.library:
+            raise HTTPException(404, f"Unknown creature '{request.slug}'")
+        info = store.library[request.slug]
+        clip = CLIPS.entries[request.slug].clip
+        try:
+            video_path = await CLIPS.ensure_local(clip.path) if clip else None
+        except Exception as error:  # noqa: BLE001
+            raise HTTPException(503, f"Clip not available: {error}")
+        creature = Creature(slug=request.slug, name=info["name"], kind=info["kind"],
+                            video_path=video_path,
+                            slot=request.slot if request.slot is not None else info.get("slot"))
+    elif request.slot is not None:
+        creature = Creature(slug="__test__", name=f"slot {request.slot}", kind="test",
+                            video_path=None, slot=request.slot)
+    else:
+        raise HTTPException(400, "Give a slug or a slot")
+    await asyncio.gather(*(d.show(creature) for d in store.drivers))
+    await store.broadcast({"type": "fan", "fan": store.fan_status()})
+    return {"drivers": store.fan_status()}
+
+
+@app.get("/api/fan/device")
+async def fan_device():
+    """What the HD42/Holoscope fan reports: its file list (slot order), current clip, connection."""
+    return {d.name: d.describe_fan() for d in store.drivers if hasattr(d, "describe_fan")}
+
+
+@app.post("/api/fan/release")
+async def fan_release():
+    """Let go of the fan so the Holoscope app can connect (to upload or manage clips)."""
+    for driver in store.drivers:
+        if hasattr(driver, "release"):
+            driver.release()
+    await store.broadcast({"type": "fan", "fan": store.fan_status()})
+    return {"drivers": store.fan_status()}
+
+
+class FanFileRequest(BaseModel):
+    file: str
+
+
+@app.post("/api/fan/delete")
+async def fan_delete(request: FanFileRequest):
+    """Delete one clip from the fan (names as listed by GET /api/fan/device)."""
+    for driver in store.drivers:
+        if hasattr(driver, "delete"):
+            try:
+                await driver.delete(request.file)
+            except RuntimeError as error:
+                raise HTTPException(400, str(error)) from None
+    return {name: d.describe_fan() for d in store.drivers if hasattr(d, "describe_fan")
+            for name in [d.name]}
+
+
+@app.post("/api/fan/sync")
+async def fan_sync():
+    """Upload the current fight's creatures that aren't on the fan yet."""
+    store.start_fan_sync()
+    return {"started": True}
+
+
+@app.post("/api/fan/claim")
+async def fan_claim():
+    """Take the fan back after using the Holoscope app (close the app first)."""
+    for driver in store.drivers:
+        if hasattr(driver, "claim"):
+            driver.claim()
+    await store.broadcast({"type": "fan", "fan": store.fan_status()})
+    return {"drivers": store.fan_status()}
+
+
+@app.post("/api/fan/resync")
+async def fan_resync(request: ResyncRequest):
+    """Tell step drivers which slot the fan is really on (after touching it by hand)."""
+    for driver in store.drivers:
+        if isinstance(driver, StepDriver):
+            driver.resync(request.slot)
+    return {"ok": True}
+
+
+class DisplayRequest(BaseModel):
+    mode: Literal["monitor", "fan", "flat", "polar"]    # flat / polar: old names, still accepted
+
+
+@app.post("/api/display")
+async def set_display_mode(request: DisplayRequest):
+    """Where turns play: the HDMI monitor, or the hologram fan."""
+    mode = display_mode_from(request.mode)
+    async with store.lock:
+        changed = store.display_mode != mode
+        store.display_mode = mode
+        if changed:
+            store._shown_uid = "__display_switched__"   # re-send the current turn: fan on / off
+        await store.commit()          # saves, broadcasts, and downloads the newly needed clips
+    return store.snapshot()
+
+
+@app.put("/api/upload")
+async def upload_clip(request: Request, kind: str, filename: str, name: str = "",
+                      tags: str = "", notes: str = ""):
+    """
+    Body: the raw square MP4. Query: kind (character|monster), filename (original name,
+    for the extension and name guessing), optional name, tags (comma-separated), notes.
+    Header X-Upload-Password if upload_password is set.
+
+    The file is written to its own folder in quarantine/ (outside media/) and only a rebuilt
+    copy that passes every check in quarantine.py reaches the library. The quarantine folder
+    is deleted afterwards either way, so a rejected file is gone.
+    """
+    password = CONFIG.get("upload_password") or ""
+    if password and not hmac.compare_digest(request.headers.get("x-upload-password", "").encode(),
+                                            str(password).encode()):
+        raise HTTPException(401, "Upload password required")
+    if kind not in KIND_FOLDERS:
+        raise HTTPException(400, "Choose Characters or Monsters")
+    if Path(filename).suffix.lower() not in UPLOAD_EXTENSIONS:          # before receiving anything
+        raise HTTPException(400, f"{filename}: only MP4 files ({', '.join(UPLOAD_EXTENSIONS)}) can be uploaded")
+    limit = int(float(CONFIG["upload_max_mb"]) * 1_000_000)
+    declared = int(request.headers.get("content-length") or 0)
+    if declared > limit:
+        raise HTTPException(413, f"File is larger than the {CONFIG['upload_max_mb']} MB upload limit")
+
+    folder = make_quarantine_folder(QUARANTINE_DIR)
+    incoming = folder / "upload.bin"
+    received = 0
+    try:
+        with incoming.open("wb") as handle:
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > limit:
+                    raise HTTPException(413, f"File is larger than the {CONFIG['upload_max_mb']} MB upload limit")
+                handle.write(chunk)
+        if received == 0:
+            raise HTTPException(400, "Empty file")
+        async with upload_slot:
+            result = await process_upload(
+                CLIPS, incoming, kind=kind, filename=filename, name=name.strip() or None,
+                tags=[t.strip() for t in tags.split(",") if t.strip()], notes=notes.strip(),
+                settings=UPLOAD_CHECKS)
+    except UploadError as error:
+        log.warning("Upload refused: %s (%s, %d bytes): %s", filename, request.client.host if request.client
+                    else "?", received, error)
+        raise HTTPException(400, f"Refused: {error}")
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001
+        log.exception("Upload failed")
+        raise HTTPException(500, f"Upload failed: {error}")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)     # the quarantine folder, whatever happened
+    log.info("Uploaded %s (%s)%s", result.name, result.kind,
+             " - replaced the old clip" if result.replaced else "")
+    THUMB_CACHE.joinpath(KIND_FOLDERS[result.kind], f"{result.name}.jpg").unlink(missing_ok=True)
+    await rescan()                    # the new clip shows up in every open tracker
+    return result.as_dict()
+
+
+@app.get("/api/upload/settings")
+async def upload_settings():
+    return {"password_required": bool(CONFIG.get("upload_password")),
+            "max_mb": CONFIG["upload_max_mb"],
+            "extensions": list(UPLOAD_EXTENSIONS),
+            "storage": CLIPS.backend}
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(socket: WebSocket):
+    await socket.accept()
+    store.sockets.add(socket)
+    await socket.send_text(json.dumps(store.snapshot()))
+    try:
+        while True:
+            await socket.receive_text()
+    except WebSocketDisconnect:
+        store.sockets.discard(socket)
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host=CONFIG["host"], port=int(CONFIG["port"]), log_level="info")

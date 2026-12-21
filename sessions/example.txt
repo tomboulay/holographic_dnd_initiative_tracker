@@ -1,0 +1,6 @@
+# Tonight's combatants: one per line, as shown in the tracker's search
+monster/Goblin
+monster/Lich
+monster/Adult Red Dragon
+character/thorin_ironfist
+character/lyra_moonwhisper

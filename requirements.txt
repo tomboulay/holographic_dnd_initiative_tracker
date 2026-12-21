@@ -1,0 +1,8 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pyyaml>=6.0
+httpx>=0.27        # http fan driver
+pyserial>=3.5      # usb_serial fan driver
+pyusb>=1.2         # usb_bulk fan driver
+numpy>=1.24        # holoscope: converting clips for the fan
+pillow>=10.0       # holoscope: JPEG frames for the fan

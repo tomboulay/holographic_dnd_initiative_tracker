@@ -1,0 +1,136 @@
+# Holo Initiative configuration
+media_root: ./media            # characters/ and monsters/ folders of rendered MP4s (file name = creature name)
+thumb_cache: ./media/.thumbs   # thumbnails generated on demand from the clips
+state_file: ./state.json       # current fight + recently used; survives a Pi reboot
+slots_file: ./slots.json       # clip -> playlist slot, written by tools/prepare_fan_storage.py
+host: 0.0.0.0
+port: 8000
+thumbnail_workers: 2           # parallel ffmpeg thumbnail jobs (2 is right for a Pi 4/5)
+
+# ---------------------------------------------------------------------------
+# Display switch: Monitor (default) or Hologram
+# Each creature has one square clip (monsters/Goblin.mp4, e.g. 1024x1024). The fan driver
+# (holoscope below) converts it for the fan itself, so no polar strips are needed.
+#
+#       Monitor  = each turn plays on the HDMI monitor; the fan is paused.
+#       Hologram = each turn plays on the fan; the monitor follows hdmi_in_hologram.
+#       Between fights the monitor plays media/static/ in either mode.
+# Without a fan driver the switch is hidden and turns always play on the monitor.
+# ---------------------------------------------------------------------------
+default_display_mode: monitor  # monitor | fan (Hologram), until someone flips the switch
+hdmi_in_hologram: mirror      # the monitor during Hologram turns: off (black) | static (media/static clip) | mirror (the clip too)
+
+# ---------------------------------------------------------------------------
+# Upload tab
+# ---------------------------------------------------------------------------
+upload_max_mb: 1024            # largest single file
+upload_password: ""            # set a password to stop anyone else on your network adding clips
+# Uploads wait in quarantine_dir (outside media/) until they pass every check in quarantine.py:
+# a clean MP4 structure, one video track that decodes without errors, optional virus scan.
+# Only a rebuilt copy (video only, metadata removed) reaches the library; failures are deleted.
+# quarantine_dir: ./quarantine
+# upload_sandbox: auto         # run the checks in a no-network bubblewrap sandbox: auto | required | off
+# upload_virus_scan: auto      # ClamAV, if installed (sudo apt install clamav): auto | required | off
+# upload_max_seconds: 600      # longest clip accepted
+# upload_max_pixels: 4096      # largest width or height accepted
+
+# ---------------------------------------------------------------------------
+# Where the clips live. Without a storage: block the library is media_root above.
+# For Google Drive (or Dropbox, OneDrive, S3... via rclone), run
+#   bash tools/setup_cloud.sh
+# and paste the block it prints, which looks like this:
+# ---------------------------------------------------------------------------
+# storage:
+#   backend: rclone
+#   remote: "gdrive:DnD/Holograms"   # rclone remote + folder holding characters/ and monsters/
+#   cache_dir: ./cloud_cache         # downloaded clips are kept here
+#   cache_max_gb: 20                 # least recently used clips are removed above this (never ones in the fight)
+#   rescan_minutes: 15               # look for newly published clips this often
+#   download_workers: 2              # parallel downloads
+#   # extra_flags: ["--drive-shared-with-me"]   # folder shared with you rather than in your Drive
+# thumb_cache: ./cloud_cache/.thumbs
+# thumbnail_head_mb: 6               # cloud thumbnails: MB fetched from a clip to grab a frame
+
+# ---------------------------------------------------------------------------
+# How the Pi drives the fan. Every driver listed is told about each turn change.
+# hdmi = the /holo kiosk page on the HDMI output (needs no settings).
+# Uncomment ONE of the USB or Wi-Fi blocks below once README "Connecting the fan"
+# has told you what your unit speaks. Keep hdmi too if a screen is also attached.
+# After editing:  sudo systemctl restart holo-initiative
+# ---------------------------------------------------------------------------
+drivers:
+  - type: hdmi                 # the HDMI monitor (the /holo kiosk page)
+
+  # ===== HD42 fan / Holoscope app (Wi-Fi, decoded 2026-12-19) ===============
+  # The fan joins your home Wi-Fi (Holoscope app: Settings > Router). The Pi then announces
+  # itself and the fan connects to the Pi; each Hologram turn sends "play clip N". Close the
+  # Holoscope app while the tracker runs: only one controller can hold the fan.
+  # Clips put on the fan with the app can still be mapped by hand in slots.json.
+  - type: holoscope
+    options:
+      loop: single             # repeat the current clip (all = cycle through clips, leave = don't touch)
+      hold_clip: true          # safety net: pull the fan back if it moves on to the next clip anyway
+      idle: standby            # no fight / Display = Monitor: standby (power off) | pause | idle_slot | nothing
+      fps: 19.25               # frame rate of clips the tracker uploads (what the Holoscope app uses)
+      mirror: false            # flip uploaded clips left-right
+      # Starting a fight uploads every creature in it that isn't on the fan yet (about 30 s
+      # per 10 s clip); fan_clips.json remembers which fan file is which creature.
+
+  # ===== USB ================================================================
+  # Fan's SD card appears as a USB drive: swap the clip every turn (no protocol needed)
+  # - type: usb_storage
+  #   options:
+  #     vendor_id: "1a86"                    # from: python3 tools/discover_fan.py usb
+  #     product_id: "7523"
+  #     device: /dev/holofex-storage         # created by: bash tools/setup_pi.sh --usb 1a86:7523
+  #     mount_point: /mnt/holofex
+  #     handback: deauthorize                # or power_cycle (needs power_cycle_command) or none
+  #     # power_cycle_command: "sudo uhubctl -l 1-1 -p 2 -a cycle -d 2"
+
+  # Fan appears as a USB serial port
+  # - type: usb_serial
+  #   options:
+  #     port: /dev/holofex-serial
+  #     baud: 115200
+  #     payload_hex_template: "aa 55 01 {slot_hex2} ff"    # REPLACE with captured bytes
+  #     # payload_text_template: "PLAY {slot}"             # for a text protocol
+  #     # line_ending: "\r\n"
+
+  # Fan appears as a vendor-specific USB device
+  # - type: usb_bulk
+  #   options:
+  #     vendor_id: "0x1a86"
+  #     product_id: "0x7523"
+  #     interface: 0
+  #     endpoint_out: "0x01"
+  #     payload_hex_template: "aa 55 01 {slot_hex2} ff"    # REPLACE with captured bytes
+
+  # ===== Wi-Fi (Pi joined to the fan's network: tools/join_fan_wifi.sh) ======
+  # - type: http
+  #   options:
+  #     url_template: "http://192.168.4.1:8080/REPLACE?index={slot}"
+  #     method: GET
+  # - type: tcp
+  #   options:
+  #     host: 192.168.4.1
+  #     port: 5000
+  #     payload_hex_template: "aa 55 01 {slot_hex2} ff"
+  # - type: udp
+  #   options:
+  #     host: 192.168.4.1
+  #     port: 5000
+  #     payload_hex_template: "aa 55 01 {slot_hex2} ff"
+  #     repeat: 2
+
+  # ===== Other ===============================================================
+  # Only NEXT/PREV available (IR remote via ir-ctl, or any next/prev command)
+  # - type: step
+  #   options:
+  #     next_command: "ir-ctl -d /dev/lirc0 --send=/home/pi/holo-initiative/ir/next.txt"
+  #     prev_command: "ir-ctl -d /dev/lirc0 --send=/home/pi/holo-initiative/ir/prev.txt"
+  #     playlist_length: 12
+  #     start_slot: 0
+  # Anything else you can run from a command line ({slot}, {path}, {file}, {name} filled in)
+  # - type: shell
+  #   options:
+  #     command_template: "python3 /home/pi/my_fan_tool.py --play {slot}"

@@ -1,0 +1,1117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holo Initiative</title>
+<style>
+  :root {
+    --bg: #0d0f14; --panel: #151923; --panel-2: #1c2130; --line: #2a3145;
+    --text: #e6e8ef; --muted: #8a93ab;
+    --pc: #3fbf9f; --monster: #e05a5a; --active: #f2c14e;
+    --radius: 10px;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.4 var(--sans); display: flex; flex-direction: column; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  kbd { font: 11px var(--sans); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+        padding: 0 4px; color: var(--muted); }
+
+  /* ---------- header ---------- */
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line);
+           background: #10131b; flex-wrap: wrap; }
+  header h1 { font: 600 20px var(--serif); margin: 0 12px 0 0; letter-spacing: .5px; }
+  .round { font: 600 15px var(--serif); color: var(--active); min-width: 90px; }
+  .spacer { flex: 1; }
+  .btn { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px;
+         font-weight: 600; transition: background .15s, border-color .15s; }
+  .btn:hover { background: #252b3d; }
+  .btn.primary { background: var(--active); color: #1a1405; border-color: var(--active); }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.danger.armed { background: var(--monster); border-color: var(--monster); color: #fff; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .conn { width: 9px; height: 9px; border-radius: 50%; background: var(--monster); }
+  .conn.ok { background: var(--pc); }
+  .fan { font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line);
+         color: var(--muted); cursor: default; white-space: nowrap; }
+  .fan::before { content: "●"; margin-right: 5px; }
+  .fan.ok { color: var(--pc); border-color: rgba(63,191,159,.4); }
+  .fan.bad { color: var(--monster); border-color: rgba(224,90,90,.5); }
+  .cloud { font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line);
+           color: var(--muted); white-space: nowrap; cursor: default; }
+  .cloud.ok { color: #8fb8ff; border-color: rgba(143,184,255,.4); }
+  .cloud.bad { color: var(--active); border-color: rgba(242,193,78,.5); }
+  .cloud[hidden] { display: none; }
+  .seg[hidden], .seg-label[hidden] { display: none; }
+  .hint { color: var(--muted); font-size: 12px; }
+
+  /* ---------- layout ---------- */
+  main { flex: 1; display: grid; grid-template-columns: minmax(220px, .8fr) minmax(320px, 1.1fr) minmax(300px, 1.3fr);
+         gap: 14px; padding: 14px; min-height: 0; }
+  body.single main { grid-template-columns: 1fr; }
+  section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+                  display: flex; flex-direction: column; min-height: 0; }
+  .panel-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .panel-head h2 { font: 600 16px var(--serif); margin: 0; flex: 1; }
+  .panel-head .count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .icon-btn { background: none; border: 1px solid transparent; border-radius: 6px; padding: 3px 7px; color: var(--muted); }
+  .icon-btn:hover { border-color: var(--line); color: var(--text); }
+
+  /* ---------- search ---------- */
+  .searchbar { position: relative; margin: 10px 12px 0; }
+  .search { width: 100%; padding: 9px 34px 9px 12px; border-radius: 8px; border: 1px solid var(--line);
+            background: var(--bg); color: var(--text); font: inherit; font-size: 15px; }
+  .search:focus { outline: none; border-color: var(--active); }
+  .searchbar kbd { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); }
+  .search-status { margin: 6px 12px 0; min-height: 18px; color: var(--muted); font-size: 12px; }
+  .search-status b { color: var(--active); font-weight: 600; }
+
+  .roster { overflow-y: auto; padding: 8px 12px 12px; flex: 1; }
+  .roster.drop-remove { outline: 2px dashed var(--monster); outline-offset: -6px; }
+  .group-title { font: 600 11px var(--sans); letter-spacing: .8px; text-transform: uppercase; color: var(--muted);
+                 margin: 6px 0 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 9px; margin-bottom: 12px; }
+  .more { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 0 4px; }
+
+  .card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+          cursor: grab; user-select: none; position: relative; transition: transform .1s, border-color .15s; }
+  .card:hover { transform: translateY(-1px); }
+  .card.character:hover { border-color: var(--pc); }
+  .card.monster:hover { border-color: var(--monster); }
+  .card.highlight { border-color: var(--active); box-shadow: 0 0 0 1px var(--active); }
+  .card .thumb { aspect-ratio: 1; background: #000; display: grid; place-items: center; position: relative;
+                 color: var(--muted); font: 600 26px var(--serif); }
+  .card .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .card .name { padding: 5px 7px 0; font-size: 12px; font-weight: 600; line-height: 1.25; height: calc(2.5em + 5px); box-sizing: border-box; margin-bottom: 5px;
+                display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+                overflow-wrap: anywhere; }
+  .card .name mark, .card .where mark { background: none; color: var(--active); }
+  .card .where { padding: 0 7px; margin: -3px 0 6px; font-size: 10px; line-height: 1.3; color: var(--muted);
+                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .badges { position: absolute; top: 5px; left: 5px; right: 34px; display: flex; flex-wrap: wrap; gap: 3px;
+                  pointer-events: none; }
+  .card .badges span { font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: rgba(0,0,0,.82);
+                       white-space: nowrap; line-height: 1.5; }
+  .card .in-fight { color: var(--active);
+                    font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; }
+  .card .noslot { background: rgba(0,0,0,.8);
+                  color: var(--muted); font-size: 10px; padding: 1px 5px; border-radius: 4px; }
+  .card .add { position: absolute; top: 5px; right: 5px; width: 24px; height: 24px; border-radius: 50%; border: none;
+               background: rgba(0,0,0,.7); color: #fff; font-weight: 700; opacity: 0; transition: opacity .15s; }
+  .card:hover .add, .card.highlight .add { opacity: 1; }
+  @media (hover: none) { .card .add { opacity: 1; } }
+
+  /* ---------- initiative ---------- */
+  .now { display: flex; align-items: center; gap: 12px; padding: 12px; border-bottom: 1px solid var(--line); }
+  .now .orb { width: 84px; height: 84px; border-radius: 50%; background: #000; overflow: hidden; flex: none;
+              border: 2px solid var(--line); }
+  .now .orb.live { border-color: var(--active); box-shadow: 0 0 18px rgba(242,193,78,.35); }
+  .now .orb video { width: 100%; height: 100%; object-fit: cover; }
+  .now .who { font: 600 20px var(--serif); }
+  .now .sub { color: var(--muted); font-size: 12px; }
+  .init-list { list-style: none; margin: 0; padding: 10px 12px; overflow-y: auto; flex: 1; min-height: 120px; }
+  .init-list.drag-over { background: rgba(242,193,78,.04); }
+  .empty { color: var(--muted); text-align: center; padding: 40px 16px; border: 2px dashed var(--line); border-radius: var(--radius); }
+  .row { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 0; margin-bottom: 6px; background: var(--panel-2);
+         border: 1px solid var(--line); border-radius: 8px; cursor: grab; user-select: none; overflow: hidden; }
+  .row::before { content: ""; width: 4px; align-self: stretch; margin: -7px 0; }
+  .row.character::before { background: var(--pc); }
+  .row.monster::before { background: var(--monster); }
+  .row.active { border-color: var(--active); box-shadow: 0 0 0 1px var(--active), 0 0 16px rgba(242,193,78,.18); }
+  .row.dragging { opacity: .35; }
+  .row .pos { width: 22px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .row .mini { width: 34px; height: 34px; border-radius: 50%; background: #000; flex: none; overflow: hidden; }
+  .row .mini img { width: 100%; height: 100%; object-fit: cover; }
+  .row .label { flex: 1; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .dl { font-size: 10px; font-weight: 700; letter-spacing: .4px; color: #8fb8ff; border: 1px solid rgba(143,184,255,.4);
+             padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+  .row .dl.wait { animation: pulse 1.2s ease-in-out infinite; }
+  .row .dl.warn { color: #ffb35c; border-color: rgba(255,179,92,.5); }
+  @keyframes pulse { 50% { opacity: .45; } }
+  .row .tag { font-size: 10px; font-weight: 700; letter-spacing: .6px; color: #1a1405; background: var(--active);
+              padding: 2px 6px; border-radius: 4px; }
+  .row input { width: 52px; padding: 5px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg);
+               color: var(--text); font: inherit; text-align: center; }
+  .row .x { background: none; border: none; color: var(--muted); font-size: 18px; padding: 0 4px; }
+  .row .x:hover { color: var(--monster); }
+  .drop-marker { height: 3px; background: var(--active); border-radius: 2px; margin: -1px 0 5px; }
+  .foot { padding: 8px 12px; border-top: 1px solid var(--line); }
+
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #1c2130;
+           border: 1px solid var(--line); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s;
+           pointer-events: none; }
+  .toast.error { border-color: var(--monster); background: #2a1b1b; }
+  .toast.show { opacity: 1; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+
+  /* ---------- tabs + display switch ---------- */
+  .tabs, .seg { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 2px; }
+  .tabs button, .seg button { background: none; border: none; border-radius: 7px; padding: 6px 12px; color: var(--muted);
+                              font-weight: 600; font-size: 13px; }
+  .tabs button.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+  .seg button.on { background: #24304a; color: #cfe0ff; }
+  .seg-label { color: var(--muted); font-size: 12px; margin-right: -6px; }
+  body.tab-upload .fight-only { display: none !important; }
+  body:not(.tab-upload) #upload-view { display: none; }
+  body.tab-upload #main { display: none; }
+
+  /* ---------- upload view ---------- */
+  #upload-view { flex: 1; display: grid; grid-template-columns: minmax(380px, 1.6fr) minmax(260px, .9fr); gap: 14px;
+                 padding: 14px; min-height: 0; }
+  #upload-view .panel { overflow: hidden; }
+  .up-body { padding: 14px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 12px; }
+  .up-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .drop { border: 2px dashed var(--line); border-radius: var(--radius); padding: 28px 16px; text-align: center;
+          color: var(--muted); cursor: pointer; transition: border-color .15s, background .15s; }
+  .drop.over { border-color: var(--active); background: rgba(242,193,78,.05); color: var(--text); }
+  .drop b { color: var(--text); font: 600 17px var(--serif); display: block; margin-bottom: 4px; }
+  .queue { display: flex; flex-direction: column; gap: 8px; }
+  .qi { display: grid; grid-template-columns: 64px 1fr auto; gap: 10px; align-items: start; background: var(--panel-2);
+        border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .qi.done { border-color: rgba(63,191,159,.5); }
+  .qi.error { border-color: rgba(224,90,90,.6); }
+  .qi .pv { width: 64px; height: 64px; border-radius: 6px; background: #000; overflow: hidden; display: grid; place-items: center;
+            color: var(--muted); font-size: 10px; text-align: center; }
+  .qi .pv canvas { width: 100%; height: 100%; object-fit: contain; }
+  .qi .fields { display: grid; grid-template-columns: 1.4fr .9fr; gap: 6px; min-width: 0; }
+  .qi .fields .wide { grid-column: 1 / -1; }
+  .qi input, .qi select, .up-body select, .up-body input[type=password] {
+    width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg);
+    color: var(--text); font: inherit; font-size: 13px; min-width: 0; }
+  .qi .meta { grid-column: 1 / -1; font-size: 11.5px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+  .qi .meta .ok { color: var(--pc); } .qi .meta .warn { color: #ffb35c; } .qi .meta .err { color: var(--monster); }
+  .qi .bar { grid-column: 1 / -1; height: 4px; background: var(--bg); border-radius: 2px; overflow: hidden; }
+  .qi .bar i { display: block; height: 100%; width: 0; background: var(--active); transition: width .2s; }
+  .qi.done .bar i { background: var(--pc); }
+  .qi .x { background: none; border: none; color: var(--muted); font-size: 18px; padding: 0 4px; }
+  .cov { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .cov th, .cov td { text-align: right; padding: 6px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  .cov th:first-child, .cov td:first-child { text-align: left; }
+  .cov th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .note { font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .note code { color: var(--text); }
+  @media (max-width: 1000px) { #upload-view { grid-template-columns: 1fr; } .qi .fields { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header id="header">
+  <h1>Holo Initiative</h1>
+  <div class="tabs" role="tablist">
+    <button id="tab-fight" class="on" role="tab">Initiative</button>
+    <button id="tab-upload" role="tab">Upload</button>
+  </div>
+  <span class="round fight-only" id="round">Not started</span>
+  <span class="spacer"></span>
+  <span class="seg-label" id="display-label" hidden>Display</span>
+  <div class="seg" id="display-seg" hidden
+       title="Monitor: each turn plays on the HDMI monitor, fan paused. Hologram: each turn plays on the fan.">
+    <button data-mode="monitor">▭ Monitor</button>
+    <button data-mode="fan">◎ Hologram</button>
+  </div>
+  <span class="hint fight-only"><kbd>/</kbd> search · <kbd>Space</kbd> next</span>
+  <button class="btn fight-only" id="prev">◀ Prev</button>
+  <button class="btn primary fight-only" id="next">Start fight</button>
+  <button class="btn fight-only" id="sort" title="Sort by initiative number (ties keep their current order)">Sort</button>
+  <button class="btn danger fight-only" id="clear">Clear</button>
+  <button class="icon-btn" id="rescan" title="Rescan media folders for new clips">⟳</button>
+  <span class="cloud" id="cloud" hidden></span>
+  <span class="fan" id="fan" title="Fan status">Fan</span>
+  <span class="conn" id="conn" title="Live connection to the Pi"></span>
+</header>
+
+<main id="main">
+  <section class="panel" id="panel-character" data-kind="character">
+    <div class="panel-head"><h2>Characters</h2><span class="count"></span>
+      <button class="icon-btn popout" title="Open in its own window">⧉</button></div>
+    <div class="searchbar"><input class="search" placeholder="Search characters…" autocomplete="off" spellcheck="false"></div>
+    <div class="search-status"></div>
+    <div class="roster" data-kind="character"></div>
+  </section>
+
+  <section class="panel" id="panel-initiative">
+    <div class="panel-head"><h2>Initiative</h2><span class="count" id="init-count"></span></div>
+    <div class="now">
+      <div class="orb" id="orb"></div>
+      <div><div class="who" id="who">—</div><div class="sub" id="who-sub">Drag characters and monsters here</div></div>
+    </div>
+    <ol class="init-list" id="init-list"></ol>
+    <div class="foot hint">Drag to reorder · drag back to a roster to remove · double-click to jump to a turn</div>
+  </section>
+
+  <section class="panel" id="panel-monster" data-kind="monster">
+    <div class="panel-head"><h2>Monsters</h2><span class="count"></span>
+      <button class="icon-btn popout" title="Open in its own window">⧉</button></div>
+    <div class="searchbar"><input class="search" placeholder="Search monsters…  (try “3 goblin”)" autocomplete="off" spellcheck="false"><kbd>/</kbd></div>
+    <div class="search-status"></div>
+    <div class="roster" data-kind="monster"></div>
+  </section>
+</main>
+
+<div id="upload-view">
+  <section class="panel">
+    <div class="panel-head"><h2>Upload new clips</h2><span class="count" id="up-count"></span></div>
+    <div class="up-body">
+      <div class="up-row">
+        <span class="hint">New files go to</span>
+        <div class="seg" id="up-kind">
+          <button data-kind="monster" class="on">Monsters</button>
+          <button data-kind="character">Player characters</button>
+        </div>
+        <span class="spacer"></span>
+        <label class="hint" id="up-pass-wrap" hidden>Password <input type="password" id="up-pass" style="width:140px"></label>
+      </div>
+      <div class="drop" id="drop" tabindex="0">
+        <b>Drop MP4 files here</b>
+        or click to choose · several at once is fine · square clips (e.g. 1024×1024): the same clip
+        plays on the fan and on the monitor
+        <input type="file" id="up-files" accept="video/mp4,.mp4,.m4v" multiple hidden>
+      </div>
+      <div class="queue" id="queue"></div>
+      <div class="up-row">
+        <button class="btn primary" id="up-start" disabled>Upload</button>
+        <button class="btn" id="up-clear">Clear finished</button>
+        <span class="hint" id="up-status"></span>
+      </div>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>Library</h2><span class="count" id="lib-storage"></span></div>
+    <div class="up-body">
+      <table class="cov" id="coverage"></table>
+      <p class="note">
+        Each creature has one <b>square</b> clip (e.g. 1024×1024). The fan converts it itself, and the
+        monitor shows it as it is. A file with the same name <b>replaces</b> the old one.
+        Polar strips (1600×384) are no longer used and are refused.
+      </p>
+      <p class="note">
+        Uploads wait in <b>quarantine</b> on the Pi until checked: a well-formed MP4 with nothing
+        hidden inside, one video track that decodes without errors (and a virus scan if ClamAV is
+        installed). Only a freshly rebuilt copy, video only with metadata removed, joins the
+        library. A file that fails is deleted and the reason is shown here.
+      </p>
+      <p class="note">
+        Names come from the file name. Blender's frame numbers (<code>Goblin0001-0240.mp4</code>) and a
+        <code>_square</code> / <code>_flat</code> marker are removed, so <code>Goblin_square.mp4</code> is
+        <b>Goblin</b>. You can edit the name before uploading.
+      </p>
+      <p class="note" id="up-where"></p>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ======================================================================
+   Basics
+   ====================================================================== */
+const view = new URLSearchParams(location.search).get("view");   // "character" | "monster" | null
+const RESULT_LIMIT = 120;     // cards rendered per roster at once; keeps 1000+ libraries snappy
+let library = {};             // slug -> creature
+let searchIndex = { character: [], monster: [] };
+let state = { encounter: { order: [], active_index: null, round: 0 }, active_uid: null, recent: [] };
+const highlighted = { character: 0, monster: 0 };
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, body) {
+  const response = await fetch(`/api/${path}`, { method: "POST", headers: { "Content-Type": "application/json" },
+                                                  body: JSON.stringify(body || {}) });
+  if (!response.ok) {
+    toast((await response.json().catch(() => ({}))).detail || response.statusText, true);
+    return null;
+  }
+  return response.json();
+}
+
+function toast(message, isError = false) {
+  const el = $("#toast");
+  el.textContent = message;
+  el.classList.toggle("error", isError);
+  el.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.remove("show"), 2200);
+}
+
+/* ======================================================================
+   Search
+   - case/accent/punctuation-insensitive
+   - every word must match somewhere in the name, tags or folders, any order ("dragon red" finds "Adult Red Dragon",
+     "erinyes 2014" finds the 2014 Monster Manual's Erinyes)
+   - ranked: exact > query phrase starts a word ("red dragon" in "Adult Red Dragon") > first word-start > word-start matches > anywhere
+   - typo fallback: if nothing matches, letters-in-order match ("owlbr" -> "Owlbear")
+   - "3 goblin" or "3x goblin" = add three with Enter
+   ====================================================================== */
+const normalize = s => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
+                        .replace(/[^a-z0-9]+/g, " ").trim();
+
+function buildSearchIndex() {
+  searchIndex = { character: [], monster: [] };
+  for (const creature of Object.values(library)) {
+    const name = normalize(creature.name);
+    const where = (creature.where || []).join(" · ");
+    searchIndex[creature.kind].push({
+      creature, name, where,
+      words: name.split(" "),
+      haystack: `${name} ${normalize(creature.tags.join(" "))} ${normalize(where)}`.trim(),
+    });
+  }
+  for (const kind in searchIndex) searchIndex[kind].sort((a, b) => a.name.localeCompare(b.name) || a.where.localeCompare(b.where));
+}
+
+function parseQuery(raw) {
+  const match = raw.match(/^\s*(\d{1,2})\s*[x×*]?\s+(.+)$/i);
+  if (match && Number(match[1]) >= 1) return { count: Math.min(Number(match[1]), 20), text: match[2] };
+  return { count: 1, text: raw };
+}
+
+function score(entry, query, tokens) {
+  if (!tokens.every(token => entry.haystack.includes(token))) return null;
+  let rank;
+  if (entry.name === query) rank = 0;
+  else if (entry.name.startsWith(query) || entry.name.includes(` ${query}`)) rank = 1;   // phrase at a word start
+  else if (entry.words.some(word => word.startsWith(tokens[0]))) rank = 2;
+  else if (tokens.every(token => entry.name.includes(token))) rank = 3;
+  else rank = 4;                                              // matched only via tags / folders
+  return rank * 1000 + entry.name.length;                     // shorter names first within a rank
+}
+
+function isSubsequence(needle, haystack) {
+  let i = 0;
+  for (const char of haystack) if (char === needle[i]) i++;
+  return i === needle.length;
+}
+
+function search(kind, rawText) {
+  const query = normalize(rawText);
+  const entries = searchIndex[kind];
+  if (!query) return { results: entries.map(e => e.creature), fuzzy: false, query };
+  const tokens = query.split(" ");
+  let scored = [];
+  for (const entry of entries) {
+    const value = score(entry, query, tokens);
+    if (value !== null) scored.push([value, entry]);
+  }
+  let fuzzy = false;
+  if (!scored.length) {
+    const compact = query.replace(/ /g, "");
+    for (const entry of entries) {
+      const name = entry.name.replace(/ /g, "");
+      if (compact.length >= 3 && isSubsequence(compact, name)) scored.push([name.length, entry]);
+    }
+    fuzzy = scored.length > 0;
+  }
+  scored.sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name) || a[1].where.localeCompare(b[1].where));
+  return { results: scored.map(([, entry]) => entry.creature), fuzzy, query };
+}
+
+/** Wrap the matched query words in <mark> for the card label. */
+function highlightName(name, query) {
+  if (!query) return escapeHtml(name);
+  const tokens = query.split(" ").filter(Boolean).map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!tokens.length) return escapeHtml(name);
+  const pattern = new RegExp(`(${tokens.join("|")})`, "gi");
+  return name.split(pattern).map((part, i) => i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)).join("");
+}
+
+/* ======================================================================
+   Rosters
+   ====================================================================== */
+const displayMode = () => state.display_mode || "monitor";             // monitor | fan
+
+function cardHtml(creature, query, isHighlighted) {
+  const inFight = state.encounter.order.filter(c => c.slug === creature.slug).length;
+  return `
+    <div class="card ${creature.kind} ${isHighlighted ? "highlight" : ""}" draggable="true"
+         data-slug="${escapeHtml(creature.slug)}"
+         title="${escapeHtml([creature.name, (creature.where || []).join(" › "), creature.notes, creature.tags.join(", ")].filter(Boolean).join(" · "))}">
+      <div class="thumb">${escapeHtml(creature.name[0] || "?")}
+        <img loading="lazy" src="${creature.thumb_url}" alt="" draggable="false" onerror="this.remove()"></div>
+      <div class="name">${highlightName(creature.name, query)}</div>
+      ${creature.where && creature.where.length ? `<div class="where">${highlightName(creature.where.join(" · "), query)}</div>` : ""}
+      <div class="badges">
+        ${inFight ? `<span class="in-fight">×${inFight}</span>` : ""}
+        ${state.needs_slots && creature.slot === null
+          ? `<span class="noslot" title="Not on the fan's storage yet - run tools/prepare_fan_storage.py">no slot</span>` : ""}
+      </div>
+      <button class="add" title="Add to initiative">+</button>
+    </div>`;
+}
+
+function renderRoster(kind) {
+  const panel = $(`#panel-${kind}`);
+  if (!panel) return;
+  const roster = $(".roster", panel);
+  const status = $(".search-status", panel);
+  const input = $(".search", panel);
+  const { count, text } = parseQuery(input.value);
+  const { results, fuzzy, query } = search(kind, text);
+  const total = searchIndex[kind].length;
+  highlighted[kind] = Math.min(highlighted[kind], Math.max(results.length - 1, 0));
+
+  $(".count", panel).textContent = total.toLocaleString();
+  let html = "";
+
+  if (!query) {
+    const recent = state.recent.map(slug => library[slug]).filter(c => c && c.kind === kind).slice(0, 12);
+    if (recent.length) {
+      html += `<div class="group-title">Recently used</div><div class="grid">${
+        recent.map(c => cardHtml(c, "", false)).join("")}</div>`;
+    }
+    html += `<div class="group-title">All ${kind}s · A–Z</div>`;
+    status.innerHTML = total ? `${total.toLocaleString()} ${kind}s — type to search` : "";
+  } else if (!results.length) {
+    status.innerHTML = `No ${kind}s match “${escapeHtml(text)}”`;
+  } else {
+    const top = results[highlighted[kind]];
+    status.innerHTML = `${results.length.toLocaleString()} match${results.length === 1 ? "" : "es"}` +
+      (fuzzy ? " (close spellings)" : "") +
+      ` · <kbd>Enter</kbd> adds <b>${count > 1 ? `${count} × ` : ""}${escapeHtml(top.name)}</b>`;
+  }
+
+  const shown = results.slice(0, RESULT_LIMIT);
+  html += `<div class="grid">${shown.map((c, i) => cardHtml(c, query, !!query && i === highlighted[kind])).join("")}</div>`;
+  if (results.length > RESULT_LIMIT) {
+    html += `<div class="more">Showing ${RESULT_LIMIT} of ${results.length.toLocaleString()} — keep typing to narrow</div>`;
+  }
+  if (!total) html = `<div class="hint">No clips found in media/${kind}s/</div>`;
+  roster.innerHTML = html;
+  roster.dataset.results = JSON.stringify(shown.map(c => c.slug));
+  $(".card.highlight", roster)?.scrollIntoView({ block: "nearest" });
+}
+
+function renderRosters() { renderRoster("character"); renderRoster("monster"); }
+
+async function loadLibrary() {
+  const data = await (await fetch("/api/library")).json();
+  library = Object.fromEntries(data.creatures.map(c => [c.slug, c]));
+  buildSearchIndex();
+  renderRosters();
+  renderInitiative();
+}
+
+let searchTimer;
+document.addEventListener("input", event => {
+  if (!event.target.classList.contains("search")) return;
+  const kind = event.target.closest(".panel").dataset.kind;
+  highlighted[kind] = 0;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => renderRoster(kind), 60);   // light debounce for fast typists
+});
+
+document.addEventListener("keydown", event => {
+  if (!event.target.classList.contains("search")) return;
+  const input = event.target;
+  const kind = input.closest(".panel").dataset.kind;
+  const slugs = JSON.parse($(`.roster[data-kind="${kind}"]`).dataset.results || "[]");
+  const grids = document.querySelectorAll(`.roster[data-kind="${kind}"] .grid`);
+  const grid = grids[grids.length - 1];
+  const columns = grid ? getComputedStyle(grid).gridTemplateColumns.split(" ").length : 1;
+
+  const move = delta => {
+    event.preventDefault();
+    highlighted[kind] = Math.max(0, Math.min(slugs.length - 1, highlighted[kind] + delta));
+    renderRoster(kind);
+  };
+  if (!parseQuery(input.value).text.trim()) {
+    if (event.key === "Escape") input.blur();
+    return;
+  }
+  if (event.key === "ArrowDown") move(columns);
+  else if (event.key === "ArrowUp") move(-columns);
+  else if (event.key === "ArrowRight" && input.selectionStart === input.value.length) move(1);
+  else if (event.key === "ArrowLeft" && input.selectionStart === input.value.length && highlighted[kind] > 0) move(-1);
+  else if (event.key === "Escape") { input.value = ""; highlighted[kind] = 0; renderRoster(kind); }
+  else if (event.key === "Enter") {
+    event.preventDefault();
+    const slug = slugs[highlighted[kind]];
+    if (!slug) return;
+    const { count } = parseQuery(input.value);
+    api("add", { slug, count }).then(result => {
+      if (result) toast(`Added ${count > 1 ? `${count} × ` : ""}${library[slug].name}`);
+    });
+    input.select();   // type straight over it for the next monster
+  }
+});
+
+document.addEventListener("click", event => {
+  const addButton = event.target.closest(".card .add");
+  if (addButton) {
+    const slug = addButton.closest(".card").dataset.slug;
+    api("add", { slug }).then(result => result && toast(`Added ${library[slug].name}`));
+  }
+  const popout = event.target.closest(".popout");
+  if (popout) {
+    const kind = popout.closest(".panel").dataset.kind;
+    window.open(`/?view=${kind}`, `holo-${kind}`, "width=480,height=860");
+  }
+});
+
+/* ======================================================================
+   Initiative list
+   ====================================================================== */
+function renderInitiative() {
+  const list = $("#init-list");
+  if (!list) return;    // pop-out roster window
+  const { order, active_index, round } = state.encounter;
+  $("#round").textContent = active_index === null ? "Not started" : `Round ${round}`;
+  $("#next").textContent = active_index === null ? "Start fight" : "Next ▶";
+  $("#next").disabled = order.length === 0;
+  $("#prev").disabled = active_index === null;
+  $("#init-count").textContent = order.length ? `${order.length} combatants` : "";
+  renderCloud();
+
+  list.innerHTML = !order.length
+    ? `<li class="empty">Drag characters and monsters here<br><span class="hint">or tap + on a card · or search and press Enter</span></li>`
+    : order.map((c, i) => {
+        const info = library[c.slug] || {};
+        const active = c.uid === state.active_uid;
+        return `
+        <li class="row ${c.kind} ${active ? "active" : ""}" draggable="true" data-uid="${c.uid}">
+          <span class="pos">${i + 1}</span>
+          <span class="mini">${info.thumb_url ? `<img src="${info.thumb_url}" alt="" draggable="false" onerror="this.remove()">` : ""}</span>
+          <span class="label">${escapeHtml(c.label)}</span>
+          ${active ? `<span class="tag">${state.has_fan && displayMode() === "fan"
+                                           ? (state.hdmi_shows === "clip" ? "ON FAN + SCREEN" : "ON FAN") : "ON SCREEN"}</span>` : ""}
+          ${downloadTag(c.slug)}
+          <input type="number" inputmode="numeric" placeholder="init" value="${c.initiative ?? ""}"
+                 title="Initiative roll (optional): Start fight puts the order highest first; Sort re-sorts mid-fight">
+          <button class="x" title="Remove">×</button>
+        </li>`;
+      }).join("");
+  renderNowShowing();
+}
+
+/** Cloud storage: show which fight clips are still on their way to the Pi. */
+function downloadTag(slug) {
+  const clips = state.clips;
+  if (!clips?.cloud) return "";
+  if (clips.downloading.includes(slug)) return `<span class="dl wait" title="Downloading from the cloud">⬇ downloading</span>`;
+  if (clips.missing.includes(slug)) return `<span class="dl" title="Not on the Pi yet - it will download before its turn">☁ not on Pi</span>`;
+  return "";
+}
+
+function renderCloud() {
+  const el = $("#cloud");
+  const clips = state.clips;
+  if (!el || !clips?.cloud) return;
+  const lib = clips.library || {};
+  const waiting = clips.downloading.length + clips.missing.filter(s => !clips.downloading.includes(s)).length;
+  el.hidden = false;
+  el.className = `cloud ${lib.ok === false ? "bad" : "ok"}`;
+  el.textContent = lib.ok === false ? "☁ offline" : waiting ? `☁ ${waiting} to download` : "☁ cloud · ready";
+  el.title = [lib.message,
+              lib.cached_clips !== undefined ? `On the Pi: ${lib.cached_clips} clips, ${lib.cache_gb} of ${lib.cache_max_gb} GB` : "",
+              lib.at ? `Last checked ${lib.at}` : ""].filter(Boolean).join("\n");
+}
+
+let shownVideo = null;
+function renderNowShowing() {
+  const active = state.encounter.order.find(c => c.uid === state.active_uid);
+  $("#who").textContent = active ? active.label : "—";
+  $("#who-sub").textContent = active
+    ? `${active.kind === "character" ? "Character" : "Monster"} · ${state.has_fan && displayMode() === "fan" ? "on the hologram" : "on screen"} now`
+    : (state.encounter.order.length ? "Press Start fight (or Space)" : "Drag characters and monsters here");
+  $("#orb").classList.toggle("live", !!active);
+  const url = active ? library[active.slug]?.video_url : null;
+  if (url === shownVideo) return;
+  shownVideo = url;
+  $("#orb").innerHTML = url ? `<video src="${url}" autoplay loop muted playsinline></video>` : "";
+}
+
+const list = $("#init-list");
+// Initiative saves still on their way: Start fight waits for them, so a score typed just
+// before clicking Start is part of the sort.
+let pendingInitiative = Promise.resolve();
+list?.addEventListener("change", event => {
+  if (!event.target.matches("input")) return;
+  const value = event.target.value === "" ? null : Number(event.target.value);
+  const save = api("initiative", { uid: event.target.closest(".row").dataset.uid, initiative: value });
+  pendingInitiative = pendingInitiative.then(() => save).catch(() => {});
+});
+
+/** Next turn. Starting the fight sorts by initiative (on the server), after pending saves. */
+async function nextTurn() {
+  if (document.activeElement?.matches("#init-list input")) document.activeElement.blur();   // commit a half-typed score
+  await pendingInitiative;
+  return api("next");
+}
+list?.addEventListener("click", event => {
+  if (event.target.matches(".x")) api("remove", { uid: event.target.closest(".row").dataset.uid });
+});
+list?.addEventListener("dblclick", event => {
+  const row = event.target.closest(".row");
+  if (row && !event.target.matches("input")) api("activate", { uid: row.dataset.uid });
+});
+
+/* ======================================================================
+   Drag and drop: native HTML5 so it also works between pop-out windows.
+   Payload is plain text: "holo:add:<slug>" or "holo:move:<uid>"
+   ====================================================================== */
+let draggingUid = null;
+
+document.addEventListener("dragstart", event => {
+  const card = event.target.closest?.(".card");
+  const row = event.target.closest?.(".row");
+  if (card) {
+    event.dataTransfer.setData("text/plain", `holo:add:${card.dataset.slug}`);
+    event.dataTransfer.effectAllowed = "copy";
+  } else if (row) {
+    draggingUid = row.dataset.uid;
+    event.dataTransfer.setData("text/plain", `holo:move:${row.dataset.uid}`);
+    event.dataTransfer.effectAllowed = "move";
+    requestAnimationFrame(() => row.classList.add("dragging"));
+  }
+});
+document.addEventListener("dragend", () => {
+  draggingUid = null;
+  document.querySelectorAll(".dragging").forEach(el => el.classList.remove("dragging"));
+  clearMarkers();
+});
+
+function clearMarkers() {
+  document.querySelectorAll(".drop-marker").forEach(el => el.remove());
+  list?.classList.remove("drag-over");
+  document.querySelectorAll(".drop-remove").forEach(el => el.classList.remove("drop-remove"));
+}
+
+function dropIndex(clientY) {
+  const rows = [...list.querySelectorAll(".row")].filter(r => r.dataset.uid !== draggingUid);
+  for (let i = 0; i < rows.length; i++) {
+    const box = rows[i].getBoundingClientRect();
+    if (clientY < box.top + box.height / 2) return { index: i, before: rows[i] };
+  }
+  return { index: rows.length, before: null };
+}
+
+list?.addEventListener("dragover", event => {
+  event.preventDefault();
+  list.classList.add("drag-over");
+  const { before } = dropIndex(event.clientY);
+  document.querySelectorAll(".drop-marker").forEach(el => el.remove());
+  const marker = document.createElement("li");
+  marker.className = "drop-marker";
+  before ? list.insertBefore(marker, before) : list.appendChild(marker);
+});
+list?.addEventListener("dragleave", event => { if (!list.contains(event.relatedTarget)) clearMarkers(); });
+list?.addEventListener("drop", event => {
+  event.preventDefault();
+  const payload = event.dataTransfer.getData("text/plain");
+  const { index } = dropIndex(event.clientY);
+  clearMarkers();
+  if (payload.startsWith("holo:add:")) api("add", { slug: payload.slice(9), position: index });
+  else if (payload.startsWith("holo:move:")) api("move", { uid: payload.slice(10), position: index });
+});
+
+document.querySelectorAll(".roster").forEach(roster => {
+  roster.addEventListener("dragover", event => {
+    event.preventDefault();
+    if (draggingUid) roster.classList.add("drop-remove");
+  });
+  roster.addEventListener("dragleave", event => {
+    if (!roster.contains(event.relatedTarget)) roster.classList.remove("drop-remove");
+  });
+  roster.addEventListener("drop", event => {
+    event.preventDefault();
+    roster.classList.remove("drop-remove");
+    const payload = event.dataTransfer.getData("text/plain");
+    if (payload.startsWith("holo:move:")) api("remove", { uid: payload.slice(10) });
+  });
+});
+
+/* ======================================================================
+   Turn controls + keyboard
+   ====================================================================== */
+$("#next").addEventListener("click", nextTurn);
+$("#prev").addEventListener("click", () => api("prev"));
+$("#sort").addEventListener("click", () => api("sort"));
+$("#rescan").addEventListener("click", async () => {
+  const data = await api("library/rescan");
+  if (data) toast(`Library rescanned: ${data.count.toLocaleString()} clips`);
+});
+
+const clearButton = $("#clear");
+clearButton.addEventListener("click", () => {
+  if (clearButton.classList.contains("armed")) {
+    clearTimeout(clearButton.timer);
+    clearButton.classList.remove("armed");
+    clearButton.textContent = "Clear";
+    api("clear");
+  } else {
+    clearButton.classList.add("armed");
+    clearButton.textContent = "Confirm clear?";
+    clearButton.timer = setTimeout(() => {
+      clearButton.classList.remove("armed");
+      clearButton.textContent = "Clear";
+    }, 3000);
+  }
+});
+
+document.addEventListener("keydown", event => {
+  if (event.target.matches("input, textarea")) return;
+  if (event.key === "/") {
+    event.preventDefault();
+    if (document.body.classList.contains("tab-upload")) showTab("fight");
+    const box = $("#panel-monster .search") || $(".search");
+    box?.focus(); box?.select();
+    return;
+  }
+  if (view || document.body.classList.contains("tab-upload")) return;
+  if (event.key === " " || event.key === "ArrowRight" || event.key === "n") {
+    event.preventDefault();
+    if (state.encounter.order.length) nextTurn();
+  } else if (event.key === "ArrowLeft" || event.key === "p") {
+    event.preventDefault();
+    if (state.encounter.active_index !== null) api("prev");
+  }
+});
+
+/* ======================================================================
+   Live sync
+   ====================================================================== */
+function connect() {
+  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  socket.onopen = () => $("#conn")?.classList.add("ok");
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.type === "state") {
+      const recentChanged = JSON.stringify(message.recent) !== JSON.stringify(state.recent);
+      const countsChanged = JSON.stringify(message.encounter.order.map(c => c.slug)) !==
+                            JSON.stringify(state.encounter.order.map(c => c.slug));
+      const modeChanged = message.display_mode !== state.display_mode || message.hdmi_shows !== state.hdmi_shows;
+      state = message;
+      renderFan(message.fan);
+      renderDisplaySwitch();
+      renderInitiative();
+      if (recentChanged || countsChanged || modeChanged) renderRosters();   // badges
+    } else if (message.type === "notice") {
+      toast(message.message, message.error);
+    } else if (message.type === "fan") {
+      renderFan(message.fan);
+    } else if (message.type === "library_changed") {
+      loadLibrary().then(renderCoverage);
+    }
+  };
+  socket.onclose = () => { $("#conn")?.classList.remove("ok"); setTimeout(connect, 1500); };
+}
+
+/** Header light: green if every driver's last command worked, red if any failed. */
+function renderFan(drivers) {
+  const el = $("#fan");
+  if (!el || !drivers) return;
+  const failed = drivers.filter(d => d.ok === false);
+  const pending = drivers.every(d => d.ok === null);
+  el.className = `fan ${pending ? "" : failed.length ? "bad" : "ok"}`;
+  el.textContent = drivers.length === 1 ? `Fan · ${drivers[0].driver}` : `Fan · ${drivers.length} drivers`;
+  el.title = drivers.map(d => `${d.driver}: ${d.message}${d.at ? ` (${d.at})` : ""}`).join("\n");
+  if (failed.length && renderFan.lastError !== failed[0].message) {
+    toast(`Fan (${failed[0].driver}): ${failed[0].message}`, true);
+  }
+  renderFan.lastError = failed.length ? failed[0].message : null;
+}
+
+/* ======================================================================
+   Tabs + Display switch
+   ====================================================================== */
+function showTab(tab) {
+  const upload = tab === "upload";
+  document.body.classList.toggle("tab-upload", upload);
+  $("#tab-fight").classList.toggle("on", !upload);
+  $("#tab-upload").classList.toggle("on", upload);
+  if (upload) { renderCoverage(); loadUploadSettings(); }
+  history.replaceState(null, "", upload ? "#upload" : location.pathname + location.search);
+}
+$("#tab-fight")?.addEventListener("click", () => showTab("fight"));
+$("#tab-upload")?.addEventListener("click", () => showTab("upload"));
+
+function renderDisplaySwitch() {
+  document.querySelectorAll("#display-seg button").forEach(b => b.classList.toggle("on", b.dataset.mode === displayMode()));
+  // Only useful with a fan driver (holoscope, USB, Wi-Fi...); with just the monitor there's nothing to switch.
+  for (const id of ["#display-seg", "#display-label"]) { const el = $(id); if (el) el.hidden = !state.has_fan; }
+}
+document.querySelectorAll("#display-seg button").forEach(button => button.addEventListener("click", async () => {
+  if (button.dataset.mode === displayMode()) return;
+  const result = await api("display", { mode: button.dataset.mode });
+  if (result) toast(button.dataset.mode === "fan" ? "Display: hologram fan" : "Display: monitor");
+}));
+
+/* ======================================================================
+   Upload tab
+   Files go one at a time as the raw body of PUT /api/upload (streams to disk on the Pi).
+   ====================================================================== */
+const queue = [];                 // {id, file, name, kind, markedPolar, tags, status, progress, message, warnings, width, height}
+let uploadSettings = { password_required: false, max_mb: 1024, storage: "local" };
+let uploadKind = "monster";
+let uploading = false;
+const POLAR_MIN_ASPECT = 2.5;     // wider than this is an old polar strip: the Pi refuses it
+// Same rules as the server (storage.py): Blender frame range, then a polar/square marker.
+const BLENDER_FRAMES = /[_\- ]?\d{3,6}-\d{3,6}$/;
+const NAME_MARK = /^(.+?)[\s_\-.]+[\(\[]?(non[\s_\-]?polar|polar|flat|square|monitor)[\)\]]?$/i;
+
+function guessFromFilename(filename) {
+  let stem = filename.replace(/\.[^.]+$/, "").trim();
+  stem = stem.replace(BLENDER_FRAMES, "").trim() || stem;
+  let markedPolar = false;
+  const match = stem.match(NAME_MARK);
+  if (match) {
+    markedPolar = match[2].toLowerCase() === "polar";
+    stem = match[1].trim();
+  }
+  stem = stem.replace(BLENDER_FRAMES, "").trim() || stem;
+  if (stem === stem.toLowerCase()) stem = stem.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+  return { name: stem.replace(/\s+/g, " "), markedPolar };
+}
+
+/** Why the Pi will refuse this file as an old polar strip, or "". */
+function polarWarning(item) {
+  if (item.markedPolar) return "named as a polar clip: upload the square render";
+  if (item.width && item.height && item.width / item.height >= POLAR_MIN_ASPECT)
+    return `${item.width}×${item.height} is a polar strip: upload the square render`;
+  return "";
+}
+
+async function loadUploadSettings() {
+  try {
+    uploadSettings = await (await fetch("/api/upload/settings")).json();
+  } catch { return; }
+  $("#up-pass-wrap").hidden = !uploadSettings.password_required;
+  $("#lib-storage").textContent = uploadSettings.storage === "rclone" ? "cloud" : "on the Pi";
+  $("#up-where").innerHTML = uploadSettings.storage === "rclone"
+    ? "Uploads go to the <b>cloud library</b> (and stay cached on the Pi). The Pi's cloud access must allow writing."
+    : "Uploads are saved on the Pi in <code>media/</code>.";
+}
+
+/** Draw a preview frame and read the clip's size in the browser (best effort). */
+function inspect(item) {
+  const video = document.createElement("video");
+  video.muted = true; video.preload = "metadata"; video.src = URL.createObjectURL(item.file);
+  video.onloadedmetadata = () => {
+    item.width = video.videoWidth; item.height = video.videoHeight;
+    video.currentTime = Math.min(1, (video.duration || 2) / 2);
+  };
+  video.onseeked = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 128; canvas.height = Math.max(16, Math.round(128 * (video.videoHeight / video.videoWidth || 1)));
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    item.preview = canvas;
+    release();
+    renderQueue();
+  };
+  // Stop the hidden video before letting go of the file, or it keeps trying to read it.
+  const release = () => { const url = video.src; video.onerror = null; video.removeAttribute("src"); video.load(); URL.revokeObjectURL(url); };
+  video.onerror = () => { release(); renderQueue(); };
+}
+
+function addFiles(files) {
+  for (const file of files) {
+    if (!/\.(mp4|m4v)$/i.test(file.name)) { toast(`${file.name}: only MP4 files can be uploaded`, true); continue; }
+    const guess = guessFromFilename(file.name);
+    const item = { id: crypto.randomUUID?.() || String(Math.random()), file, name: guess.name, kind: uploadKind,
+                   markedPolar: guess.markedPolar,
+                   tags: "", status: "ready", progress: 0, message: "", warnings: [] };
+    queue.push(item);
+    inspect(item);
+  }
+  renderQueue();
+}
+
+/** What this upload will do to the library: new creature, or replace an existing clip. */
+function effect(item) {
+  const polar = polarWarning(item);
+  if (polar) return { text: `will be refused: ${polar}`, cls: "warn" };
+  const existing = library[`${item.kind}/${item.name.trim()}`];
+  if (!existing) return { text: `new ${item.kind}`, cls: "ok" };
+  return existing.video_url
+    ? { text: `replaces ${existing.name}'s clip`, cls: "warn" }
+    : { text: `adds a clip to ${existing.name}`, cls: "ok" };
+}
+
+function renderQueue() {
+  const list = $("#queue");
+  if (!list) return;
+  list.innerHTML = queue.map(item => {
+    const sizeNote = item.width ? `${item.width}×${item.height}` : "";
+    const fx = item.status === "ready" ? effect(item) : null;
+    const locked = item.status !== "ready" && item.status !== "error";
+    return `
+    <div class="qi ${item.status}" data-id="${item.id}">
+      <div class="pv">${item.preview ? "" : "…"}</div>
+      <div class="fields">
+        <input class="f-name" value="${escapeHtml(item.name)}" placeholder="Name" ${locked ? "disabled" : ""} title="Creature name (file name without extension)">
+        <select class="f-kind" ${locked ? "disabled" : ""}>
+          <option value="monster" ${item.kind === "monster" ? "selected" : ""}>Monster</option>
+          <option value="character" ${item.kind === "character" ? "selected" : ""}>Player character</option>
+        </select>
+        <input class="f-tags wide" value="${escapeHtml(item.tags)}" placeholder="Search tags, optional (e.g. undead, CR 5)" ${locked ? "disabled" : ""}>
+        <div class="meta">
+          <span>${escapeHtml(item.file.name)} · ${(item.file.size / 1e6).toFixed(1)} MB${sizeNote ? ` · ${sizeNote}` : ""}</span>
+          ${fx ? `<span class="fx ${fx.cls}">${escapeHtml(fx.text)}</span>` : ""}
+          ${item.message ? `<span class="${item.status === "error" ? "err" : item.status === "done" ? "ok" : ""}"
+                                  title="${escapeHtml((item.checks || []).join("\n"))}">${escapeHtml(item.message)}</span>` : ""}
+          ${item.warnings.map(w => `<span class="warn">${escapeHtml(w)}</span>`).join("")}
+        </div>
+        <div class="bar"><i style="width:${item.status === "done" ? 100 : item.progress}%"></i></div>
+      </div>
+      <button class="x" title="Remove from the list" ${item.status === "uploading" || item.status === "processing" ? "disabled" : ""}>×</button>
+    </div>`;
+  }).join("");
+  queue.forEach(item => {
+    if (item.preview) $(`.qi[data-id="${item.id}"] .pv`, list)?.replaceChildren(cloneCanvas(item.preview));
+  });
+  const ready = queue.filter(i => i.status === "ready" || i.status === "error").length;
+  $("#up-start").disabled = uploading || !ready;
+  $("#up-start").textContent = uploading ? "Uploading…" : ready ? `Upload ${ready} file${ready === 1 ? "" : "s"}` : "Upload";
+  $("#up-count").textContent = queue.length ? `${queue.length} in list` : "";
+}
+
+function cloneCanvas(source) {
+  const copy = document.createElement("canvas");
+  copy.width = source.width; copy.height = source.height;
+  copy.getContext("2d").drawImage(source, 0, 0);
+  return copy;
+}
+
+$("#queue")?.addEventListener("input", event => {
+  const row = event.target.closest(".qi");
+  const item = row && queue.find(i => i.id === row.dataset.id);
+  if (!item) return;
+  if (event.target.matches(".f-name")) item.name = event.target.value;
+  if (event.target.matches(".f-tags")) item.tags = event.target.value;
+  // Refresh only the "what will happen" note while typing, so the cursor doesn't jump.
+  const fx = effect(item);
+  const span = row.querySelector(".meta .fx");
+  if (span && item.status === "ready") { span.textContent = fx.text; span.className = `fx ${fx.cls}`; }
+});
+$("#queue")?.addEventListener("change", event => {
+  const item = queue.find(i => i.id === event.target.closest(".qi")?.dataset.id);
+  if (!item) return;
+  if (event.target.matches(".f-kind")) item.kind = event.target.value;
+  if (event.target.matches("select")) renderQueue();
+});
+$("#queue")?.addEventListener("click", event => {
+  if (!event.target.matches(".x")) return;
+  const index = queue.findIndex(i => i.id === event.target.closest(".qi").dataset.id);
+  if (index >= 0) queue.splice(index, 1);
+  renderQueue();
+});
+
+document.querySelectorAll("#up-kind button").forEach(button => button.addEventListener("click", () => {
+  // Sets the kind for files added from now on; files already in the list keep their own dropdown.
+  uploadKind = button.dataset.kind;
+  document.querySelectorAll("#up-kind button").forEach(b => b.classList.toggle("on", b === button));
+}));
+
+const drop = $("#drop");
+drop?.addEventListener("click", () => $("#up-files").click());
+drop?.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("#up-files").click(); } });
+$("#up-files")?.addEventListener("change", e => { addFiles(e.target.files); e.target.value = ""; });
+drop?.addEventListener("dragover", e => {
+  if (![...e.dataTransfer.types].includes("Files")) return;
+  e.preventDefault(); e.stopPropagation(); drop.classList.add("over");
+});
+drop?.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop?.addEventListener("drop", e => {
+  if (!e.dataTransfer.files.length) return;
+  e.preventDefault(); e.stopPropagation(); drop.classList.remove("over");
+  addFiles(e.dataTransfer.files);
+});
+
+function uploadOne(item) {
+  return new Promise(resolve => {
+    const params = new URLSearchParams({ kind: item.kind, filename: item.file.name, name: item.name.trim(),
+                                         tags: item.tags });
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/upload?${params}`);
+    const password = $("#up-pass")?.value;
+    if (password) xhr.setRequestHeader("X-Upload-Password", password);
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      item.progress = Math.round(e.loaded / e.total * 95);       // the last 5% is checking on the Pi
+      item.status = e.loaded >= e.total ? "processing" : "uploading";
+      item.message = item.status === "processing" ? "in quarantine: checking…" : `${item.progress}%`;
+      renderQueue();
+    };
+    xhr.onload = () => {
+      let body = {};
+      try { body = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) {
+        item.status = "done";
+        const checks = body.checks || [];
+        item.message = `✓ passed ${checks.length} checks, ${body.replaced ? "replaced" : "added"}: ${body.name} · ${body.kind}`;
+        item.checks = checks;
+        item.warnings = body.warnings || [];
+        item.name = body.name;
+      } else {
+        item.status = "error";
+        item.progress = 0;
+        item.message = body.detail || `failed (${xhr.status})`;
+      }
+      renderQueue(); resolve();
+    };
+    xhr.onerror = () => { item.status = "error"; item.progress = 0; item.message = "connection lost"; renderQueue(); resolve(); };
+    item.status = "uploading"; item.progress = 0; item.message = "starting…"; item.warnings = [];
+    renderQueue();
+    xhr.send(item.file);
+  });
+}
+
+$("#up-start")?.addEventListener("click", async () => {
+  if (uploading) return;
+  const todo = queue.filter(i => i.status === "ready" || i.status === "error");
+  const blank = todo.find(i => !i.name.trim());
+  if (blank) { toast(`${blank.file.name}: give it a name first`, true); return; }
+  uploading = true;
+  for (const item of todo) await uploadOne(item);        // one at a time: gentle on the Pi
+  uploading = false;
+  renderQueue();
+  const done = todo.filter(i => i.status === "done").length;
+  const failed = todo.length - done;
+  $("#up-status").textContent = failed ? `${done} uploaded, ${failed} failed` : `${done} uploaded`;
+  toast(failed ? `${failed} upload${failed === 1 ? "" : "s"} failed` : `${done} clip${done === 1 ? "" : "s"} added to the library`, failed > 0);
+});
+$("#up-clear")?.addEventListener("click", () => {
+  for (let i = queue.length - 1; i >= 0; i--) if (queue[i].status === "done") queue.splice(i, 1);
+  $("#up-status").textContent = "";
+  renderQueue();
+});
+// Don't let a file dropped outside the drop zone open the video in the browser tab.
+addEventListener("dragover", e => { if ([...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
+addEventListener("drop", e => {
+  if (!e.dataTransfer.files.length) return;
+  e.preventDefault();
+  if (document.body.classList.contains("tab-upload")) addFiles(e.dataTransfer.files);
+});
+
+/** How many creatures are in the library. */
+function renderCoverage() {
+  const table = $("#coverage");
+  if (!table) return;
+  const rows = ["character", "monster"].map(kind => {
+    const count = Object.values(library).filter(c => c.kind === kind).length;
+    return `<tr><td>${kind === "character" ? "Player characters" : "Monsters"}</td><td>${count.toLocaleString()}</td></tr>`;
+  });
+  table.innerHTML = `<tr><th></th><th>Clips</th></tr>${rows.join("")}`;
+}
+
+/* Pop-out mode: ?view=character or ?view=monster shows only that roster. */
+if (view === "character" || view === "monster") {
+  document.body.classList.add("single");
+  $("#header").remove();
+  $("#panel-initiative").remove();
+  $(`#panel-${view === "character" ? "monster" : "character"}`).remove();
+  $(".popout")?.remove();
+  $("#upload-view").remove();
+  document.title = view === "character" ? "Characters" : "Monsters";
+}
+
+loadLibrary().then(() => {
+  connect();
+  if (location.hash === "#upload" && !view) showTab("upload");
+});
+</script>
+</body>
+</html>
