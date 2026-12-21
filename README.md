@@ -475,6 +475,11 @@ A creature's slug is `monster/<file name without .mp4>`.
   Using SSH keys instead of passwords and a firewall allowing only ports 22, 8000, 6666 (the fan)
   and 5353/udp (`<hostname>.local`) are also recommended.
 
+## Credits
+
+Built with the help of [Claude Opus 5.5](https://www.anthropic.com/claude) by Anthropic, used
+through Claude Code for design, code, testing on the Pi and documentation.
+
 ## Disclaimer
 
 Not affiliated with or endorsed by Holofex (maker of the HoloXG2C fan) or the makers of the
