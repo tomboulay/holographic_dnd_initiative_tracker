@@ -72,7 +72,8 @@ drivers:
     options:
       loop: single             # repeat the current clip (all = cycle through clips, leave = don't touch)
       hold_clip: true          # safety net: pull the fan back if it moves on to the next clip anyway
-      idle: standby            # no fight / Display = Monitor: standby (power off) | pause | idle_slot | nothing
+      idle: clip               # no fight: clip (loop the media/static clip) | standby (power off) | pause | idle_slot | nothing
+      idle_minutes: 10         # idle: clip only: go to standby after this many minutes without a fight (0 = never)
       fps: 19.25               # frame rate of clips the tracker uploads (what the Holoscope app uses)
       mirror: false            # flip uploaded clips left-right
       # Starting a fight uploads every creature in it that isn't on the fan yet (about 30 s

@@ -39,6 +39,7 @@ import subprocess
 import time
 import uuid
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
@@ -282,6 +283,9 @@ def ffmpeg_frame(video: Path, target: Path) -> None:
 # --------------------------------------------------------------------------
 # Encounter state
 # --------------------------------------------------------------------------
+TURN_GRACE_SECONDS = 1.0   # a second browser's Next/Prev this soon after the first is the same press
+
+
 class Combatant(BaseModel):
     uid: str = Field(default_factory=lambda: uuid.uuid4().hex[:10])
     slug: str
@@ -326,6 +330,7 @@ class EncounterStore:
                                                 else CONFIG["hdmi_rotation"])
         self.sockets: set[WebSocket] = set()
         self.lock = asyncio.Lock()
+        self.last_turn: tuple[str | None, float] = (None, float("-inf"))   # who pressed Next/Prev last, and when
 
     def _load(self) -> SavedState:
         state_file: Path = CONFIG["state_file"]
@@ -405,6 +410,32 @@ class EncounterStore:
         if any(hasattr(d, "upload") for d in self.drivers):
             asyncio.create_task(self.sync_fan())
 
+    def idle_clip_missing(self, driver: HoloDriver) -> bool:
+        """idle: clip - does the fan still need the (current) between-fights clip?"""
+        entry = idle_entry()
+        if not getattr(driver, "wants_idle_clip", False) or not self.fan_on or self.active() is not None \
+                or entry is None or entry.clip is None:
+            return False
+        return driver.fan_file_for("__idle__", self.clip_source(entry.clip)) is None
+
+    def sync_idle_clip(self) -> None:
+        if any(self.idle_clip_missing(d) and d.connected.is_set() for d in self.drivers):
+            self.start_fan_sync()
+
+    async def fan_ready(self, driver: HoloDriver) -> None:
+        """The fan has just (re)connected, e.g. a few seconds after the Pi booted."""
+        if self.active() is None and self.fan_on:
+            await driver.resume_idle()
+            self.sync_idle_clip()
+        await self.broadcast_fan()
+
+    async def broadcast_fan(self) -> None:
+        await self.broadcast({"type": "fan", "fan": self.fan_status()})
+
+    @staticmethod
+    def clip_source(clip: Any) -> dict[str, Any]:
+        return {"path": clip.path, "size": clip.size, "mtime": round(clip.mtime)}
+
     async def sync_fan(self) -> None:
         if self._sync_lock.locked():
             self._sync_again = True
@@ -430,18 +461,20 @@ class EncounterStore:
         order = self.encounter.order
         start = self.encounter.active_index or 0
         slugs = list(dict.fromkeys(order[(start + i) % len(order)].slug for i in range(len(order))))
+        if self.idle_clip_missing(driver):
+            slugs.insert(0, "__idle__")
         todo = []
         for slug in slugs:
             entry = CLIPS.entries.get(slug)
             clip = entry.clip if entry else None
             if clip is None:
                 continue
-            source = {"path": clip.path, "size": clip.size, "mtime": round(clip.mtime)}
+            source = self.clip_source(clip)
             if driver.fan_file_for(slug, source) is None:
                 todo.append((slug, clip, source))
         options = driver.options
         for number, (slug, clip, source) in enumerate(todo, 1):
-            name = self.library.get(slug, {}).get("name", slug)
+            name = "Between-fights clip" if slug == "__idle__" else self.library.get(slug, {}).get("name", slug)
             await self.broadcast({"type": "notice", "message": f"Uploading {name} to the fan ({number}/{len(todo)})…"})
             try:
                 local = await CLIPS.ensure_local(clip.path)
@@ -456,8 +489,8 @@ class EncounterStore:
                     return
                 continue
             active = self.active()
-            if active is not None and active.slug == slug:       # its turn is now: show it
-                self._shown_uid = None
+            if (active.slug if active else "__idle__") == slug:  # its turn is now (or no fight): show it
+                self._shown_uid = "__uploaded__"
                 await self.commit()
             else:
                 await self.broadcast({"type": "fan", "fan": self.fan_status()})
@@ -587,7 +620,9 @@ class EncounterStore:
             else:
                 jobs.append(driver.show(creature))
         await asyncio.gather(*jobs)
-        await self.broadcast({"type": "fan", "fan": self.fan_status()})
+        await self.broadcast_fan()
+        if active is None:
+            self.sync_idle_clip()
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         text = json.dumps(message)
@@ -615,6 +650,18 @@ class MoveRequest(BaseModel):
 
 class UidRequest(BaseModel):
     uid: str
+
+
+class SeenTurn(BaseModel):
+    active_uid: str | None = None      # None = fight not started
+    round: int = 0
+
+
+class TurnRequest(BaseModel):
+    """Lets the server spot two people pressing Next for the same turn. Both fields are
+    optional: a plain POST always moves the turn."""
+    client: str | None = None          # random id of the browser window
+    seen: SeenTurn | None = None       # the turn on that browser's screen when it was pressed
 
 
 class ResyncRequest(BaseModel):
@@ -647,6 +694,10 @@ async def lifespan(_app: FastAPI):
             options["clip_map"] = str(APP_DIR / options.get("clip_map", "fan_clips.json"))
     store = EncounterStore(build_drivers(CONFIG["drivers"]), await build_library())
     log.info("Fan drivers: %s", ", ".join(d.name for d in store.drivers))
+    for driver in store.drivers:
+        if hasattr(driver, "on_ready"):
+            driver.on_ready = partial(store.fan_ready, driver)
+            driver.on_change = store.broadcast_fan
     await store.commit()     # put the fan in the right state after a reboot mid-fight
     rescanner = asyncio.create_task(periodic_rescan()) if RESCAN_MINUTES > 0 else None
     yield
@@ -692,6 +743,7 @@ async def rescan(renamed: dict[str, str] | None = None, moved: dict[str, str] | 
     if changed:
         await store.broadcast({"type": "library_changed"})
     await store.broadcast(store.snapshot())
+    store.sync_idle_clip()         # a new clip in media/static/
     store.prefetch_upcoming()      # re-fetch fight clips that changed in the cloud
     return len(library)
 
@@ -858,9 +910,30 @@ async def sort_by_initiative():
     return store.snapshot()
 
 
+def turn_already_moved(request: TurnRequest | None) -> bool:
+    """True if this Next/Prev was meant for a turn someone else has just changed: the browser
+    was showing an older turn, or another browser moved it less than TURN_GRACE_SECONDS ago
+    (its screen had updated, but the person was already reaching for the button)."""
+    if request is None:
+        return False
+    if request.seen is not None:
+        active = store.active()
+        if (request.seen.active_uid, request.seen.round) != (active.uid if active else None, store.encounter.round):
+            return True
+    client, moved_at = store.last_turn
+    return (request.client is not None and client is not None and client != request.client
+            and time.monotonic() - moved_at < TURN_GRACE_SECONDS)
+
+
+def turn_moved(request: TurnRequest | None) -> None:
+    store.last_turn = (request.client if request else None, time.monotonic())
+
+
 @app.post("/api/next")
-async def next_turn():
+async def next_turn(request: TurnRequest | None = None):
     async with store.lock:
+        if turn_already_moved(request):
+            return {**store.snapshot(), "ignored": True}
         encounter = store.encounter
         if not encounter.order:
             raise HTTPException(400, "Initiative is empty")
@@ -873,6 +946,7 @@ async def next_turn():
                 encounter.round = 1
         else:
             step_turn(encounter, 1)
+        turn_moved(request)
         await store.commit()
     if starting:
         store.start_fan_sync()        # upload any creature not on the fan yet
@@ -880,12 +954,15 @@ async def next_turn():
 
 
 @app.post("/api/prev")
-async def previous_turn():
+async def previous_turn(request: TurnRequest | None = None):
     async with store.lock:
+        if turn_already_moved(request):
+            return {**store.snapshot(), "ignored": True}
         encounter = store.encounter
         if encounter.active_index is None:
             raise HTTPException(400, "Fight has not started")
         step_turn(encounter, -1)
+        turn_moved(request)
         await store.commit()
     return store.snapshot()
 

@@ -87,9 +87,11 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
 - Double-click a row to jump to that turn. Drag a row back to a roster, or
   click ×, to remove it. If the active creature is removed, the turn passes on.
 - **End Fight** (called **Clear** before the fight starts; click twice) ends the fight and
-  empties the list. The display plays the idle clip if you
-  have one, otherwise it goes black.
+  empties the list. The monitor plays the between-fights clip if you
+  have one, otherwise it goes black. The fan can play it too (see `idle: clip` in
+  [Connecting the fan](#connecting-the-fan)).
 - Every open browser stays in sync, and the fight survives a Pi reboot.
+- Several people can have it open at once: see [Several people at once](#several-people-at-once).
 
 **Display: Hologram or Monitor** (header switch)
 - **▭ Monitor** plays each turn on the HDMI monitor: the square clip, letterboxed, with the
@@ -103,6 +105,29 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
   mounted in portrait) → 180° → 270° → 0°. The kiosk follows at once, and it's remembered across
   reboots. The page is rotated in the browser, so the Pi's display settings stay untouched.
   `/holo?rotate=90` overrides it for one browser.
+
+### Several people at once
+
+Any number of laptops, tablets and phones can open `http://<pi>:8000` at the same time. There
+are no accounts and nothing to log in to: everyone sees and controls the **same fight**.
+
+- **Changes appear everywhere at once**: adding, moving or removing combatants, scores, turns and
+  💀 show up in every browser, on the monitor and on the fan. A browser that loses its connection
+  reconnects by itself and catches up.
+- **Two people pressing Next (or Prev) for the same turn move it once.** For a second after
+  someone changes the turn, presses from other browsers are ignored, with the message "Someone
+  else just changed the turn". Quick repeat presses in one browser all count.
+- **A score you're typing stays put** while others change the fight. If two people edit the same
+  score, the last one saved wins.
+- **Shared by everyone:** the fight, the Display switch and ↻ Screen. **Separate for each
+  browser:** the campaign shown in the Characters panel, and searches.
+- **Everyone has full control.** There's no view-only mode and no undo: anyone can remove a
+  combatant or end the fight, and players who open the page can see the monsters waiting in the
+  list. For a surprise, keep the page to the DM and let players watch the monitor or the fan.
+- Only the Upload tab can ask for a password (`upload_password` in `config.yaml`). See
+  [Security](#security).
+
+### Uploading clips
 
 **Upload tab**
 - Drop MP4 files (or click to choose), pick **Monsters** or **Player characters**, check
@@ -353,7 +378,7 @@ The Pi's HDMI port drives a normal monitor, which shows the same square clip.
 The Display switch picks where each turn plays: **▭ Monitor** (the default) = the HDMI
 monitor, fan paused; **◎ Hologram** = the fan, monitor black (`hdmi_in_hologram: off`; or
 `static` for the between-fights clip, `mirror` for both). Between fights the monitor plays
-`media/static/` in either mode.
+`media/static/` in either mode, and so does the fan in Hologram mode with `idle: clip` (below).
 
 **Clips go onto the fan by themselves.** Pressing Start fight uploads every creature in the
 fight that isn't on the fan yet (also one added to a running fight), converted the way the
@@ -366,12 +391,32 @@ fight uploads nothing; a newer render of the same file replaces the old clip on 
 removes a clip (names from `GET /api/fan/device`). Clips loaded with the app still work through
 `slots.json`.
 
-**Standby:** with `idle: standby` the fan powers down (motor and LEDs off, still on Wi-Fi)
-between fights and while the Display switch is on Monitor, and powers up for Hologram turns.
+**Between fights** (option `idle` of the `holoscope` driver in `config.yaml`; restart the service
+after changing it):
+
+| `idle:` | With Display on Hologram and no fight running, the fan… |
+|---|---|
+| `clip` | loops the clip in `media/static/`, then goes to standby after `idle_minutes` |
+| `standby` | powers down straight away (motor and LEDs off, still on Wi-Fi) |
+| `pause` | freezes on the last picture |
+| `idle_slot` | plays a clip loaded with the Holoscope app (`idle_slot` in `slots.json`) |
+| `nothing` | is left alone |
+
+With `idle: clip`:
+- The tracker uploads the clip to the fan by itself, once, and again only if you replace the file
+  (press ⟳ afterwards). Until it's uploaded the fan stays in standby.
+- It starts when the fight ends, when Display is switched to Hologram, and when the fan connects
+  after the Pi starts.
+- `idle_minutes: 10` stops the fan spinning in an empty room: after 10 minutes it goes to
+  standby, and the next fight powers it up again. Adding combatants before the fight doesn't
+  restart the 10 minutes. `0` = never stop. The monitor keeps playing the clip.
+- Without a clip in `media/static/` (or `idle.mp4`) it works like `standby`.
+
+With `clip` or `standby`, the fan is also in standby while Display is on Monitor.
 
 During a fight the driver keeps the fan on the active creature. It switches the fan to
 "repeat one clip" (option `loop: single`), and as a safety net switches it back if it ever
-moves on anyway. When the fight is cleared, the fan pauses.
+moves on anyway.
 
 **Using the Holoscope app again** (e.g. to upload clips): `curl -X POST localhost:8000/api/fan/release`,
 use the app, close it, then `curl -X POST localhost:8000/api/fan/claim`.
@@ -485,7 +530,7 @@ NetworkManager can interfere with this. If it does, set
 
 ## API (for a foot pedal, Stream Deck, or scripts)
 
-`POST /api/next`, `/api/prev`, `/api/clear`, `/api/sort`,
+`POST /api/next`, `/api/prev` (optional `{client, seen: {active_uid, round}}` ignores a press for a turn that has already moved), `/api/clear`, `/api/sort`,
 `/api/add {slug, count?, position?, initiative?}`, `/api/move {uid, position}`,
 `/api/remove {uid}`, `/api/dead {uid, dead}`, `/api/initiative {uid, initiative}`, `/api/activate {uid}`,
 `/api/library/rescan`, `/api/library/download` (fetch every clip in the fight now),

@@ -762,7 +762,7 @@ function renderInitiative() {
   $("#init-count").textContent = order.length ? `${order.length} combatants` : "";
   renderCloud();
 
-  list.innerHTML = !order.length
+  replaceRows(list, !order.length
     ? `<li class="empty">Drag characters and monsters here<br><span class="hint">or tap + on a card · or search and press Enter</span></li>`
     : order.map((c, i) => {
         const info = library[c.slug] || {};
@@ -783,8 +783,30 @@ function renderInitiative() {
             ? "Mark dead: its turns are skipped" : "Mark dead: still gets a turn (death saves)"}">💀</button>
           <button class="x" title="Remove">×</button>
         </li>`;
-      }).join("");
+      }).join(""));
   renderNowShowing();
+}
+
+/** Redraw the list, but leave the score box someone is typing in on the page: replacing it
+    would lose the half-typed score and the cursor whenever another browser changes something. */
+function replaceRows(list, html) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const input = document.activeElement?.closest("#init-list .row input");
+  const row = input?.closest(".row");
+  const fresh = row && [...template.content.children].find(r => r.dataset.uid === row.dataset.uid);
+  if (!fresh) { list.replaceChildren(template.content); return; }
+
+  const freshInput = fresh.querySelector("input");
+  if (!input.dataset.typing) input.value = freshInput.value;
+  const inner = [...fresh.childNodes], outer = [...template.content.childNodes];
+  row.className = fresh.className;
+  for (const [parent, kept, stand, nodes] of [[row, input, freshInput, inner], [list, row, fresh, outer]]) {
+    [...parent.childNodes].forEach(node => { if (node !== kept) node.remove(); });
+    const at = nodes.indexOf(stand);
+    kept.before(...nodes.slice(0, at));
+    kept.after(...nodes.slice(at + 1));
+  }
 }
 
 /** Cloud storage: show which fight clips are still on their way to the Pi. */
@@ -828,18 +850,46 @@ const list = $("#init-list");
 // Initiative saves still on their way: Start fight waits for them, so a score typed just
 // before clicking Start is part of the sort.
 let pendingInitiative = Promise.resolve();
+list?.addEventListener("input", event => { event.target.dataset.typing = "1"; });
 list?.addEventListener("change", event => {
   if (!event.target.matches("input")) return;
+  delete event.target.dataset.typing;
   const value = event.target.value === "" ? null : Number(event.target.value);
   const save = api("initiative", { uid: event.target.closest(".row").dataset.uid, initiative: value });
   pendingInitiative = pendingInitiative.then(() => save).catch(() => {});
 });
 
+/* Next/Prev say which turn was on screen when pressed, so when two people press Next for the
+   same turn the server moves it once. Quick presses in this window queue up, each following
+   on from the one before. */
+const clientId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+const turnOf = s => ({ active_uid: s.active_uid ?? null, round: s.encounter.round });
+let turnQueue = Promise.resolve(null);
+let turnsWaiting = 0;
+function changeTurn(path) {
+  const seen = turnsWaiting ? null : turnOf(state);
+  turnsWaiting++;
+  turnQueue = turnQueue.then(async before => {
+    try {
+      if (!seen && (!before || before.ignored)) return null;   // the press it followed didn't count
+      await pendingInitiative;
+      const result = await api(path, { client: clientId, seen: seen || turnOf(before) });
+      if (result?.ignored) toast("Someone else just changed the turn");
+      return result;
+    } catch {
+      toast("Couldn't reach the tracker", true);
+      return null;
+    } finally {
+      turnsWaiting--;
+    }
+  });
+  return turnQueue;
+}
+
 /** Next turn. Starting the fight sorts by initiative (on the server), after pending saves. */
-async function nextTurn() {
+function nextTurn() {
   if (document.activeElement?.matches("#init-list input")) document.activeElement.blur();   // commit a half-typed score
-  await pendingInitiative;
-  return api("next");
+  return changeTurn("next");
 }
 list?.addEventListener("click", event => {
   if (event.target.matches(".x")) api("remove", { uid: event.target.closest(".row").dataset.uid });
@@ -933,7 +983,7 @@ document.querySelectorAll(".roster").forEach(roster => {
    Turn controls + keyboard
    ====================================================================== */
 $("#next").addEventListener("click", nextTurn);
-$("#prev").addEventListener("click", () => api("prev"));
+$("#prev").addEventListener("click", () => changeTurn("prev"));
 $("#sort").addEventListener("click", () => api("sort"));
 $("#rescan").addEventListener("click", async () => {
   const data = await api("library/rescan");
@@ -975,7 +1025,7 @@ document.addEventListener("keydown", event => {
     if (state.encounter.order.length) nextTurn();
   } else if (event.key === "ArrowLeft" || event.key === "p") {
     event.preventDefault();
-    if (state.encounter.active_index !== null) api("prev");
+    if (state.encounter.active_index !== null) changeTurn("prev");
   }
 });
 

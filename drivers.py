@@ -46,7 +46,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 log = logging.getLogger("holo.drivers")
 
@@ -478,7 +478,10 @@ class HoloscopeDriver(HoloDriver):
       hold_clip: true          # keep the fan on the active creature's clip
       loop: single             # single = repeat the current clip | all = cycle | leave = don't touch
       idle: standby            # when the fight is cleared / Display = Monitor:
-                               #   standby (power off) | pause | idle_slot | nothing
+                               #   standby (power off) | clip | pause | idle_slot | nothing
+                               #   clip = loop the between-fights clip (media/static/), which the
+                               #   tracker uploads; standby when Display = Monitor
+      idle_minutes: 10         # idle: clip only: standby after this long without a fight (0 = never)
       idle_slot: 0             # used when idle: idle_slot
       clip_map: fan_clips.json # which fan file holds which creature (written by the tracker)
       fps: 19.25               # frame rate of uploaded clips (what the Holoscope app uses)
@@ -517,6 +520,13 @@ class HoloscopeDriver(HoloDriver):
         self.clip_map_path = Path(self.options.get("clip_map", "fan_clips.json"))
         self.clip_map: dict[str, dict[str, Any]] = self._load_map()
         self.connected = asyncio.Event()
+        self.idle_clip: Creature | None = None        # idle: clip, while there's no fight
+        self.idle_over = False                        # ...and it has had its idle_minutes
+        self.idle_minutes = float(self.options.get("idle_minutes", 10))
+        self.idle_timer: asyncio.Task | None = None
+        self.on_ready: Callable[[], Awaitable[None]] | None = None    # fan connected and reported its state
+        self.on_change: Callable[[], Awaitable[None]] | None = None   # status changed by itself
+        self.ready_parts: set[str] = set()            # what it has reported since connecting
         self.tasks: list[asyncio.Task] = []
         self.server: asyncio.AbstractServer | None = None
         self.status = {"ok": None, "message": "waiting for the fan to connect", "at": None}
@@ -599,6 +609,7 @@ class HoloscopeDriver(HoloDriver):
             writer.close()                       # one fan connection at a time
             return
         self.writer, self.fan_ip = writer, writer.get_extra_info("peername")[0]
+        self.ready_parts = set()
         self.connected.set()
         self._report(True, f"fan connected from {self.fan_ip}")
         buffer = bytearray()
@@ -662,9 +673,13 @@ class HoloscopeDriver(HoloDriver):
         kind = frame[1]
         if kind == 0x84:
             text = frame[4:-2].split(b"\x00")[0].decode(errors="replace")
+            wanted = self.files[self.wanted] if self.wanted is not None and self.wanted < len(self.files) else None
             self.files = [name for name in text.split("/") if name]
+            if wanted is not None:                  # a deleted clip shifts the ones after it
+                self.wanted = self.files.index(wanted) if wanted in self.files else None
             self.files_changed.set()
             self._forget_missing()
+            self._heard("files")
         elif kind == 0x0E:
             self.upload_ready.set()
         elif kind == 0x86 and len(frame) == 11:
@@ -677,6 +692,7 @@ class HoloscopeDriver(HoloDriver):
             self.cycling = bool(frame[2] & 0x04)
             self.powered = bool(frame[2] & 0x40)
             self.clip = frame[3]
+            self._heard("status")
             if self.send_lock.locked():
                 return                              # an upload is running: send nothing
             loop = self.options.get("loop", "single")
@@ -691,6 +707,15 @@ class HoloscopeDriver(HoloDriver):
                     and time.monotonic() - self.last_command > 3):
                 log.info("[holoscope] fan moved to clip %s; back to %s", self.clip, self.wanted)
                 await self._send(self.play_frame(self.wanted))
+
+    def _heard(self, part: str) -> None:
+        """Once per connection, when the fan has reported both its files and its power state."""
+        if part in self.ready_parts:
+            return
+        self.ready_parts.add(part)
+        if len(self.ready_parts) == 2 and self.on_ready is not None:
+            self.tasks = [task for task in self.tasks if not task.done()]
+            self.tasks.append(asyncio.create_task(self.on_ready()))
 
     async def _send(self, frame: bytes) -> None:
         if self.send_lock.locked() and asyncio.current_task() is not self._lock_owner:
@@ -710,8 +735,8 @@ class HoloscopeDriver(HoloDriver):
             self.powered = True
             await asyncio.sleep(1.5)            # let it spin up before choosing a clip
         elif not on and self.powered is not False:
+            self.powered = False                    # first: if this is interrupted, the next turn powers up
             await self._send(self.POWER_OFF)
-            self.powered = False
 
     # ---- clips on the fan ---------------------------------------------------
     def _load_map(self) -> dict[str, dict[str, Any]]:
@@ -838,7 +863,62 @@ class HoloscopeDriver(HoloDriver):
             raise RuntimeError("fan not connected - is it on and on the same Wi-Fi? "
                                "Close the Holoscope app; only one controller can hold it") from None
 
+    # ---- between-fights clip (idle: clip) --------------------------------------
+    @property
+    def wants_idle_clip(self) -> bool:
+        return self.options.get("idle", "standby") == "clip"
+
+    def _stop_idle(self) -> None:
+        self.idle_clip = None
+        self.idle_over = False
+        if self.idle_timer is not None:
+            self.idle_timer.cancel()
+            self.idle_timer = None
+
+    async def _play_idle(self) -> None:
+        creature = self.idle_clip
+        await self._wait_connected()
+        if creature is None or creature is not self.idle_clip:
+            return                                      # a fight started meanwhile
+        if self.slot_for(creature.slug) is None and creature.slot is None:
+            self.wanted = None
+            await self._power(False)                    # don't leave the last creature up
+            self._report(None, "between-fights clip: not on the fan yet")
+            return
+        await self._show(creature)
+        if self.idle_minutes > 0 and self.idle_timer is None and creature is self.idle_clip:
+            self.idle_timer = asyncio.create_task(self._idle_timeout())
+
+    async def _idle_timeout(self) -> None:
+        await asyncio.sleep(self.idle_minutes * 60)
+        self.idle_over = True
+        self.wanted = None
+        try:
+            await self._power(False)
+            self._report(True, f"no fight for {self.idle_minutes:g} min: fan in standby")
+        except Exception as error:  # noqa: BLE001
+            self._report(False, f"idle: {error}")       # resume_idle() does it on reconnecting
+        if self.on_change is not None:
+            await self.on_change()
+
+    async def resume_idle(self) -> None:
+        """The fan (re)connected with no fight on: play the clip, or stay in standby if its time is up."""
+        if self.idle_clip is None:
+            return
+        try:
+            if self.idle_over:
+                await self._power(False)
+                self._report(True, "no fight: fan in standby")
+            else:
+                await self._play_idle()
+        except Exception as error:  # noqa: BLE001
+            self._report(False, f"idle: {error}")
+
     # ---- driver API ----------------------------------------------------------
+    async def show(self, creature: Creature) -> None:
+        self._stop_idle()
+        await super().show(creature)
+
     async def _show(self, creature: Creature) -> None:
         await self._wait_connected()
         slot = self.slot_for(creature.slug)
@@ -860,10 +940,11 @@ class HoloscopeDriver(HoloDriver):
         self._report(True, f"{creature.name}: fan clip {creature.slot + 1} ({name})")
 
     async def off(self, idle_creature: Creature | None) -> None:
+        self._stop_idle()
         try:
             self.wanted = None
             await self._wait_connected()
-            if self.options.get("idle", "standby") == "standby":
+            if self.options.get("idle", "standby") in ("standby", "clip"):
                 await self._power(False)
                 self._report(True, "Display set to Monitor: fan in standby")
             else:
@@ -874,7 +955,14 @@ class HoloscopeDriver(HoloDriver):
 
     async def idle(self, idle_creature: Creature | None) -> None:
         mode = self.options.get("idle", "standby")
+        self._stop_idle()
         try:
+            if mode == "clip":
+                if idle_creature is not None:
+                    self.idle_clip = idle_creature
+                    await self._play_idle()
+                    return
+                mode = "standby"                        # nothing in media/static/
             if mode == "idle_slot" and idle_creature is not None and idle_creature.slot is not None:
                 await self.show(idle_creature)
                 return
@@ -894,6 +982,9 @@ class HoloscopeDriver(HoloDriver):
         """Let the Holoscope app have the fan (e.g. to upload clips)."""
         self.released = True
         self.wanted = None
+        if self.idle_timer is not None:                 # starts again when the fan is claimed back
+            self.idle_timer.cancel()
+            self.idle_timer = None
         self._drop("released", report=False)
         self._report(None, "released: the Holoscope app can connect now")
 
@@ -908,6 +999,7 @@ class HoloscopeDriver(HoloDriver):
                 "clips": {name: self.clip_map.get(name, {}).get("name") for name in self.files}}
 
     async def close(self) -> None:
+        self._stop_idle()
         for task in self.tasks:
             task.cancel()
         if self.writer is not None:
