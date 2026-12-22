@@ -20,14 +20,15 @@ on the Pi or in **Google Drive** and other clouds (see [Clips in Google Drive](#
 - **Optional:** a monitor or TV on the Pi's HDMI port, and a laptop, tablet or phone to run the fight.
 
 ```
- Laptop / iPad (any browser)                Raspberry Pi                         Outputs
- ┌───────────────────────────────┐  Wi-Fi  ┌──────────────────────────┐        ┌──────────┐
- │ Characters │ Initiative │ Mons │◀──────▶│ server.py  (FastAPI)      │  Wi-Fi │ HD42 fan │
- │  (search)  │  Next ▶    │(1000+│   WS   │   encounter, rounds,      │ ┌─────▶│ (square  │
- │  drag ───▶ │  Prev      │search│        │   search library, thumbs  │ │      │  clips)  │
- │            │  End Fight │ ◀─── │        │ drivers.py ── holoscope ──┼─┘      └──────────┘
- └───────────────────────────────┘        │ Chromium kiosk: /holo ────┼─ HDMI ─▶ monitor/TV
-                                          └──────────────────────────┘
+ Any browser                                Raspberry Pi                   Outputs
+┌────────────┬────────────┬──────────┐     ┌────────────────────────┐     ┌──────────────┐
+│ Characters │ Initiative │ Monsters │     │ server.py (FastAPI)    │     │ HD42 fan     │
+│            │            │          │Wi-Fi│   fight, search,       │Wi-Fi│ square clips │
+│ search     │ Next       │ search   │<───>│   thumbnails, uploads  │  ┌─>│              │
+│ drag ────> │ Prev       │ <── drag │     │ drivers.py: holoscope ─┼──┘  └──────────────┘
+│            │ End Fight  │          │     │                        │HDMI ┌──────────────┐
+└────────────┴────────────┴──────────┘     │ Chromium kiosk: /holo ─┼────>│ Monitor / TV │
+                                           └────────────────────────┘     └──────────────┘
 ```
 
 ## Try it on a laptop
@@ -219,11 +220,13 @@ cache. Any cloud rclone supports works the same way (Dropbox, OneDrive, Box,
 S3/B2, a NAS over SFTP…). Only the remote name changes.
 
 ```
- Mac: Blender renders ──tools/publish_clips.py──▶ Google Drive: DnD/Holograms/
-                                                    ├─ characters/  Lyra Moonwhisper.mp4 + .jpg
-                                                    ├─ monsters/    Adult Red Dragon.mp4 + .jpg (+ .json)
-                                                    └─ idle.mp4
- Pi:  lists every 15 min ◀── rclone ──▶ downloads a clip when it joins a fight ──▶ cloud_cache/ ──▶ fan
+Mac: Blender renders ── tools/publish_clips.py ──> Google Drive: DnD/Holograms/
+                                                  ├─ characters/  Lyra Moonwhisper.mp4 + .jpg
+                                                  ├─ monsters/    Adult Red Dragon.mp4 + .jpg (+ .json)
+                                                  └─ idle.mp4
+
+Pi:  rclone lists the folder every 15 min
+     a clip joins a fight ──> download to cloud_cache/ ──> fan
 ```
 
 **How it behaves at the table**
