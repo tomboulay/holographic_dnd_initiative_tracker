@@ -1,5 +1,7 @@
 # Holo Initiative
 
+![Holo Initiative's tracker page with nine numbered features: search and drag, hologram or monitor, one-tap turns, live on the fan, initiative scores, marking combatants dead, characters by campaign, safe uploads, and portrait screens](docs/features.png)
+
 A drag-and-drop D&D initiative tracker running on a Raspberry Pi. Whoever's
 turn it is appears on a [Holofex HoloXG2C 42 cm hologram fan](https://holofex.com/en-us/products/holoxg2c-42cm-cover)
 ("HD42" in this README and the code), or on a monitor plugged into the Pi's HDMI port. The
@@ -558,6 +560,10 @@ A creature's slug is `monster/<file name without .mp4>`, or `character/<campaign
 Built with the help of [Claude Opus 5.5](https://www.anthropic.com/claude) by Anthropic, used
 through Claude Code for design, code, testing on the Pi and documentation.
 
+**Miniatures shown in the features graphic:** characters created with
+[HeroForge](https://www.heroforge.com), monsters created by mz4250
+([patreon.com/mz4250](https://www.patreon.com/mz4250)).
+
 ## Disclaimer
 
 Not affiliated with or endorsed by Holofex (maker of the HoloXG2C fan) or the makers of the
@@ -570,5 +576,6 @@ this project is unofficial and ships no game content.
 ## License
 
 MIT, see [LICENSE](LICENSE). This covers the code, the documentation and
-`media/static/magical_mote_1024.mp4`.
+`media/static/magical_mote_1024.mp4`, but not the miniatures pictured in `docs/features.png`,
+which belong to their creators (see [Credits](#credits)).
 
