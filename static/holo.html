@@ -22,6 +22,7 @@
     ?next=0                    hide only the "Next: <name>" line
     ?mask=1                    crop to a circle
     ?debug=1                   show the clip and the screen's real pixel size
+  Asleep (nobody has used the tracker for sleep_after_hours): black.
   Idle: the library's idle clip (media/static/ or idle.mp4), else black.
 -->
 <style>
@@ -106,7 +107,11 @@ async function loadLibrary() {
 function play(url) {
   if (url === currentUrl) return;
   currentUrl = url;
-  if (!url) { front.classList.remove("on"); back.classList.remove("on"); return; }
+  if (!url) {
+    front.classList.remove("on"); back.classList.remove("on");
+    setTimeout(() => { if (!currentUrl) { front.pause(); back.pause(); } }, 450);   // faded out: stop decoding
+    return;
+  }
   const incoming = back;
   incoming.oncanplay = null;
   incoming.src = url;
@@ -145,6 +150,8 @@ function setLabel(text, kind, why = "", next = null) {
 function apply(state) {
   setRotation(rotateOverride ?? state.hdmi_rotation ?? 0);
   lastState = state;
+  // Nobody has used the tracker for sleep_after_hours: black until someone does.
+  if (state.asleep) { play(null); setLabel(""); updateDebug(); return; }
   const order = state.encounter.order;
   const index = order.findIndex(c => c.uid === state.active_uid);
   if (index < 0) { play(idle); setLabel(""); updateDebug(); return; }
@@ -181,7 +188,7 @@ function updateDebug() {
 addEventListener("resize", updateDebug);
 
 function connect() {
-  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?screen=1`);
   socket.onmessage = event => {
     const message = JSON.parse(event.data);
     if (message.type === "state") apply(message);

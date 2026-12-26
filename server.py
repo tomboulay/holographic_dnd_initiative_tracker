@@ -46,11 +46,13 @@ from urllib.parse import quote
 
 import uvicorn
 import yaml
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.requests import HTTPConnection
 
+from dm import COOKIE, MIN_LENGTH, DMAccess
 from drivers import Creature, HoloDriver, StepDriver, build_drivers
 from storage import ClipEntry, ClipStore, LocalStore, build_store, campaign_of
 from quarantine import UPLOAD_EXTENSIONS, CheckSettings, empty_quarantine, make_quarantine_folder
@@ -85,7 +87,10 @@ def load_config() -> dict[str, Any]:
     config.setdefault("upload_max_mb", 1024)
     config.setdefault("quarantine_dir", "./quarantine")  # uploads wait here (outside media/) until checked
     config.setdefault("upload_password", "")            # set to require a password on the Upload tab
-    for key in ("media_root", "thumb_cache", "state_file", "slots_file", "quarantine_dir"):
+    config.setdefault("dm_password", "")                # passcode for the "DM only" switch; empty = chosen on the page
+    config.setdefault("dm_file", "./dm.json")
+    config.setdefault("sleep_after_hours", 4)           # nobody using the tracker: fan off, monitor black; 0 = never
+    for key in ("media_root", "thumb_cache", "state_file", "slots_file", "quarantine_dir", "dm_file"):
         path = Path(config[key]).expanduser()
         config[key] = path if path.is_absolute() else (APP_DIR / path).resolve()
     return config
@@ -96,6 +101,7 @@ THUMB_CACHE: Path = CONFIG["thumb_cache"]
 CLIPS: ClipStore = build_store(CONFIG, APP_DIR)
 IS_CLOUD = CLIPS.backend != "local"
 RESCAN_MINUTES = float((CONFIG.get("storage") or {}).get("rescan_minutes", 15 if IS_CLOUD else 0))
+SLEEP_AFTER_HOURS = float(CONFIG["sleep_after_hours"] or 0)       # 0 = never
 DISPLAY_MODES = ("monitor", "fan")
 _OLD_DISPLAY_MODES = {"flat": "monitor", "polar": "fan"}     # names used before polar clips were dropped
 
@@ -305,11 +311,22 @@ class Encounter(BaseModel):
     round: int = 0
 
 
+class PublicView(BaseModel):
+    """The fight as it was when the DM turned "DM only" on, plus what players add themselves."""
+    encounter: Encounter
+    recent: list[str] = []
+    since: str = ""                   # HH:MM
+
+
+Role = Literal["dm", "player", "screen"]   # screen = the /holo monitor page
+
+
 class SavedState(BaseModel):
     encounter: Encounter = Encounter()
     recent: list[str] = []            # most recently added slugs, newest first
     display_mode: str | None = None   # monitor | fan (old files: flat | polar); None = config default
     hdmi_rotation: int | None = None  # degrees clockwise; None = config default
+    public: PublicView | None = None  # what players see while "DM only" is on; None = off
 
 
 class EncounterStore:
@@ -328,8 +345,12 @@ class EncounterStore:
                                   or display_mode_from(CONFIG["default_display_mode"]) or "monitor")
         self.hdmi_rotation: int = rotation_from(saved.hdmi_rotation if saved.hdmi_rotation is not None
                                                 else CONFIG["hdmi_rotation"])
-        self.sockets: set[WebSocket] = set()
+        self.public: PublicView | None = saved.public    # set = "DM only" is on
+        self.dm = DMAccess(CONFIG["dm_file"], str(CONFIG["dm_password"] or ""))
+        self.sockets: dict[WebSocket, Role] = {}
         self.lock = asyncio.Lock()
+        self.asleep = False                           # nobody has used the tracker for sleep_after_hours
+        self.last_activity = time.monotonic()
         self.last_turn: tuple[str | None, float] = (None, float("-inf"))   # who pressed Next/Prev last, and when
 
     def _load(self) -> SavedState:
@@ -341,17 +362,17 @@ class EncounterStore:
         except Exception as error:  # noqa: BLE001
             log.warning("Ignoring unreadable state file: %s", error)
             return SavedState()
-        encounter = saved.encounter
-        active = encounter.order[encounter.active_index] if encounter.active_index is not None \
-            and 0 <= encounter.active_index < len(encounter.order) else None
-        encounter.order = [c for c in encounter.order if c.slug in self.library]
-        encounter.active_index = encounter.order.index(active) if active in encounter.order else \
-            (0 if active is not None and encounter.order else None)
+        for encounter in filter(None, (saved.encounter, saved.public and saved.public.encounter)):
+            active = encounter.order[encounter.active_index] if encounter.active_index is not None \
+                and 0 <= encounter.active_index < len(encounter.order) else None
+            encounter.order = [c for c in encounter.order if c.slug in self.library]
+            encounter.active_index = encounter.order.index(active) if active in encounter.order else \
+                (0 if active is not None and encounter.order else None)
         return saved
 
     def _save(self) -> None:
         saved = SavedState(encounter=self.encounter, recent=self.recent, display_mode=self.display_mode,
-                           hdmi_rotation=self.hdmi_rotation)
+                           hdmi_rotation=self.hdmi_rotation, public=self.public)
         CONFIG["state_file"].write_text(saved.model_dump_json(indent=2))
 
     def active(self) -> Combatant | None:
@@ -378,7 +399,37 @@ class EncounterStore:
         """Do the fan drivers get turns? The Display switch turns the fan on (Hologram) or off (Monitor)."""
         return self.display_mode == "fan"
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, role: Role = "dm") -> dict[str, Any]:
+        """The state message for one kind of viewer. Everyone gets the real fight, except while
+        "DM only" is on: then players get the frozen one and the monitor only the current turn."""
+        full = self._full_snapshot()
+        full.update(private=self.public is not None, dm=role == "dm", dm_passcode=self.dm.has_passcode,
+                    dm_passcode_fixed=self.dm.fixed)
+        if self.public is None:
+            return full
+        full["private_since"] = self.public.since
+        if role == "dm":
+            full["public_order"] = [c.model_dump() for c in self.public.encounter.order]
+            return full
+        # Nothing here may hint at what the DM is doing: no upcoming names, recent picks,
+        # clip downloads or fan messages (they name creatures).
+        if role == "screen":
+            active = self.active()
+            encounter = Encounter(order=[active] if active else [], active_index=0 if active else None,
+                                  round=self.encounter.round)
+        else:
+            encounter = self.public.encounter
+        active = encounter.order[encounter.active_index] if encounter.active_index is not None else None
+        full.update(encounter=encounter.model_dump(), active_uid=active.uid if active else None,
+                    recent=self.public.recent if role == "player" else [], fan=self.quiet_fan_status(),
+                    clips={**full["clips"], "missing": [], "downloading": [], "library": {}})
+        return full
+
+    def quiet_fan_status(self) -> list[dict[str, Any]]:
+        return [{"driver": d["driver"], "ok": d["ok"], "message": "working" if d["ok"] else "see the DM's page",
+                 "at": None} for d in self.fan_status()]
+
+    def _full_snapshot(self) -> dict[str, Any]:
         active = self.active()
         return {"type": "state", "encounter": self.encounter.model_dump(),
                 "active_uid": active.uid if active else None, "recent": self.recent,
@@ -388,6 +439,7 @@ class EncounterStore:
                 "hdmi_rotation": self.hdmi_rotation,
                 "has_fan": self.has_fan,
                 "hdmi_shows": self.hdmi_shows,
+                "asleep": self.asleep,
                 "clips": self.clip_status()}
 
     def needed_files(self, slug: str) -> list[str]:
@@ -413,7 +465,7 @@ class EncounterStore:
     def idle_clip_missing(self, driver: HoloDriver) -> bool:
         """idle: clip - does the fan still need the (current) between-fights clip?"""
         entry = idle_entry()
-        if not getattr(driver, "wants_idle_clip", False) or not self.fan_on or self.active() is not None \
+        if self.asleep or not getattr(driver, "wants_idle_clip", False) or not self.fan_on or self.active() is not None \
                 or entry is None or entry.clip is None:
             return False
         return driver.fan_file_for("__idle__", self.clip_source(entry.clip)) is None
@@ -424,7 +476,13 @@ class EncounterStore:
 
     async def fan_ready(self, driver: HoloDriver) -> None:
         """The fan has just (re)connected, e.g. a few seconds after the Pi booted."""
-        if self.active() is None and self.fan_on:
+        if self.asleep:
+            await driver.sleep(None)
+        elif self.active() is not None and self.fan_on and driver.wanted is None:
+            async with self.lock:                      # it was away when its turn was sent (e.g. on waking)
+                self._shown_uid = "__fan_ready__"
+                await self.commit()
+        elif self.active() is None and self.fan_on:
             await driver.resume_idle()
             self.sync_idle_clip()
         await self.broadcast_fan()
@@ -525,6 +583,16 @@ class EncounterStore:
             number += 1
         return f"{base} {number}"
 
+    def add_public(self, combatant: Combatant) -> None:
+        """A player added a character while "DM only" is on: show it in the players' list too."""
+        order = self.public.encounter.order
+        order.append(combatant.model_copy())
+        labels = {c.uid: c.label for c in self.encounter.order if c.slug == combatant.slug}
+        for shown in order:                      # "Jin" became "Jin 1"
+            shown.label = labels.get(shown.uid, shown.label)
+        self.public.recent = [combatant.slug] + [s for s in self.public.recent if s != combatant.slug]
+        self.public.recent = self.public.recent[:RECENT_LIMIT]
+
     def remember(self, slug: str) -> None:
         self.recent = [slug] + [s for s in self.recent if s != slug]
         self.recent = self.recent[:RECENT_LIMIT]
@@ -532,7 +600,7 @@ class EncounterStore:
     async def commit(self) -> None:
         self._save()
         CLIPS.pin({path for c in self.encounter.order for path in self.needed_files(c.slug)})
-        await self.broadcast(self.snapshot())
+        await self.broadcast_state()
         self.prefetch_upcoming()
         active = self.active()
         uid = active.uid if active else None
@@ -542,6 +610,34 @@ class EncounterStore:
             self._fan_task = asyncio.create_task(self._update_fan(active, previous))
 
     # ---- cloud prefetch ---------------------------------------------------
+    # ---- sleep ---------------------------------------------------------------
+    @property
+    def busy(self) -> bool:
+        """Clips are being converted for or sent to the fan: don't switch it off halfway."""
+        return self._sync_lock.locked()
+
+    async def sleep(self) -> None:
+        """Fan in standby and a black monitor. The fight itself isn't touched."""
+        async with self.lock:
+            if self.asleep:
+                return
+            log.info("No activity for %g h: fan and monitor off", SLEEP_AFTER_HOURS)
+            self.asleep = True
+            self._shown_uid = "__asleep__"             # commit() -> _update_fan() puts the drivers to sleep
+            await self.commit()
+
+    async def activity(self) -> None:
+        """Somebody used the tracker: start the countdown again, and wake up if asleep."""
+        self.last_activity = time.monotonic()
+        if not self.asleep:
+            return
+        async with self.lock:
+            if self.asleep:
+                log.info("Waking up")
+                self.asleep = False
+                self._shown_uid = "__awake__"          # send the current turn again
+                await self.commit()
+
     def prefetch(self, slug: str) -> None:
         """Start downloading a creature's needed clips in the background (no-op if local or going)."""
         if not IS_CLOUD or slug in self.downloading:
@@ -552,7 +648,7 @@ class EncounterStore:
 
     async def _fetch(self, slug: str, paths: list[str]) -> None:
         self.downloading.add(slug)
-        await self.broadcast(self.snapshot())
+        await self.broadcast_state()
         try:
             for path in paths:
                 await CLIPS.ensure_local(path)
@@ -562,7 +658,7 @@ class EncounterStore:
                                   "message": f"Couldn't download {slug.split('/', 1)[-1]}: {error}"})
         finally:
             self.downloading.discard(slug)
-            await self.broadcast(self.snapshot())
+            await self.broadcast_state()
 
     def prefetch_upcoming(self) -> None:
         """Everyone in the fight, active and next first, so turn changes never wait."""
@@ -608,6 +704,11 @@ class EncounterStore:
             await previous
         if self._fan_task is not None and asyncio.current_task() is not self._fan_task:
             return   # a newer turn change is already queued; skip this stale one
+        if self.asleep:
+            idle = await self.creature_for(None)
+            await asyncio.gather(*(driver.sleep(idle) for driver in self.drivers))
+            await self.broadcast_fan()
+            return
         creature = await self.creature_for(active)
         jobs = []
         for driver in self.drivers:
@@ -625,12 +726,28 @@ class EncounterStore:
             self.sync_idle_clip()
 
     async def broadcast(self, message: dict[str, Any]) -> None:
-        text = json.dumps(message)
-        for socket in list(self.sockets):
+        """Send a message to every browser. While "DM only" is on, notices (they name creatures)
+        go to the DM only, and fan messages are toned down for everyone else."""
+        texts: dict[Role, str | None] = {}
+        for socket, role in list(self.sockets.items()):
+            if role not in texts:
+                texts[role] = json.dumps(message)
+                if message["type"] == "state":
+                    texts[role] = json.dumps(self.snapshot(role))
+                elif self.public is not None and role != "dm":
+                    if message["type"] == "notice":
+                        texts[role] = None
+                    elif message["type"] == "fan":
+                        texts[role] = json.dumps({"type": "fan", "fan": self.quiet_fan_status()})
+            if texts[role] is None:
+                continue
             try:
-                await socket.send_text(text)
+                await socket.send_text(texts[role])
             except Exception:  # noqa: BLE001
-                self.sockets.discard(socket)
+                self.sockets.pop(socket, None)
+
+    async def broadcast_state(self) -> None:
+        await self.broadcast({"type": "state"})
 
 
 # --------------------------------------------------------------------------
@@ -674,6 +791,20 @@ class InitiativeRequest(BaseModel):
 
 
 # --------------------------------------------------------------------------
+# DM only
+# --------------------------------------------------------------------------
+def viewer(connection: HTTPConnection) -> Role:
+    return "dm" if store.dm.is_dm(connection.cookies.get(COOKIE)) else "player"
+
+
+def dm_controls(role: Role = Depends(viewer)) -> Role:
+    """For things players can't do while "DM only" is on. When it's off, everyone can."""
+    if store.public is not None and role != "dm":
+        raise HTTPException(403, "\"DM only\" is on: only the DM can do that")
+    return role
+
+
+# --------------------------------------------------------------------------
 # App
 # --------------------------------------------------------------------------
 store: EncounterStore
@@ -700,11 +831,23 @@ async def lifespan(_app: FastAPI):
             driver.on_change = store.broadcast_fan
     await store.commit()     # put the fan in the right state after a reboot mid-fight
     rescanner = asyncio.create_task(periodic_rescan()) if RESCAN_MINUTES > 0 else None
+    sleeper = asyncio.create_task(sleep_when_unused()) if SLEEP_AFTER_HOURS > 0 else None
     yield
-    if rescanner:
-        rescanner.cancel()
+    for task in filter(None, (rescanner, sleeper)):
+        task.cancel()
     for driver in store.drivers:
         await driver.close()
+
+
+async def sleep_when_unused() -> None:
+    limit = SLEEP_AFTER_HOURS * 3600
+    while True:
+        await asyncio.sleep(min(30, limit / 4))
+        try:
+            if not store.asleep and not store.busy and time.monotonic() - store.last_activity >= limit:
+                await store.sleep()
+        except Exception as error:  # noqa: BLE001
+            log.error("Going to sleep failed: %s", error)
 
 
 async def periodic_rescan() -> None:
@@ -724,31 +867,48 @@ async def rescan(renamed: dict[str, str] | None = None, moved: dict[str, str] | 
     library = await build_library()
     async with store.lock:
         if renamed:
-            for combatant in store.encounter.order:
-                combatant.slug = renamed.get(combatant.slug, combatant.slug)
-            store.recent = [renamed.get(slug, slug) for slug in store.recent]
+            for view in filter(None, (store, store.public)):
+                for combatant in view.encounter.order:
+                    combatant.slug = renamed.get(combatant.slug, combatant.slug)
+                view.recent = [renamed.get(slug, slug) for slug in view.recent]
             for driver in store.drivers:
                 driver.rename_slug(renamed, moved or {})
         fingerprint = lambda lib: {k: (v["name"], v["tags"], v["slot"], v["video_url"], v["campaign"])
                                    for k, v in lib.items()}
         changed = fingerprint(library) != fingerprint(store.library)
         store.library = library
-        store.encounter.order = [c for c in store.encounter.order if c.slug in library] \
-            if library else store.encounter.order      # never wipe the fight on an empty/failed listing
-        if store.encounter.active_index is not None and \
-                store.encounter.active_index >= len(store.encounter.order):
-            store.encounter.active_index = 0 if store.encounter.order else None
+        for encounter in [store.encounter] + ([store.public.encounter] if store.public else []):
+            encounter.order = [c for c in encounter.order if c.slug in library] \
+                if library else encounter.order      # never wipe the fight on an empty/failed listing
+            if encounter.active_index is not None and encounter.active_index >= len(encounter.order):
+                encounter.active_index = 0 if encounter.order else None
         if renamed:
             store._save()
     if changed:
         await store.broadcast({"type": "library_changed"})
-    await store.broadcast(store.snapshot())
+    await store.broadcast_state()
     store.sync_idle_clip()         # a new clip in media/static/
     store.prefetch_upcoming()      # re-fetch fight clips that changed in the cloud
     return len(library)
 
 
+class ActivityMiddleware:
+    """What counts as someone using the tracker: opening its page, or any change (every POST and
+    PUT, including the page's own /api/activity for clicks and typing). Pages that are merely
+    left open, reconnect or reload pictures don't count, and neither does the monitor's page."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and (scope["method"] in ("POST", "PUT")
+                                        or (scope["method"], scope["path"]) == ("GET", "/")):
+            await store.activity()
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(title="Holo Initiative", lifespan=lifespan)
+app.add_middleware(ActivityMiddleware)
 app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
 
 
@@ -799,24 +959,35 @@ async def rescan_library():
 
 
 @app.post("/api/library/download")
-async def download_fight():
+async def download_fight(role: Role = Depends(dm_controls)):
     """Fetch every clip in the current fight now (before the session starts)."""
     for combatant in store.encounter.order:
         store.prefetch(combatant.slug)
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 @app.get("/api/state")
-async def get_state():
-    return store.snapshot()
+async def get_state(role: Role = Depends(viewer)):
+    return store.snapshot(role)
+
+
+@app.post("/api/activity")
+async def note_activity():
+    """Someone is clicking or typing on the page. ActivityMiddleware has already taken note."""
+    return {"asleep": store.asleep}
 
 
 @app.post("/api/add")
-async def add_combatants(request: AddRequest):
+async def add_combatants(request: AddRequest, role: Role = Depends(viewer)):
     async with store.lock:
         if request.slug not in store.library:
             raise HTTPException(404, f"Unknown creature '{request.slug}'")
         encounter = store.encounter
+        limited = store.public is not None and role != "dm"
+        if limited:
+            if store.library[request.slug]["kind"] != "character":
+                raise HTTPException(403, "\"DM only\" is on: players can only add characters")
+            request.position = None      # their list isn't the real one, so its positions mean nothing
         position = len(encounter.order) if request.position is None else \
             max(0, min(request.position, len(encounter.order)))
         for offset in range(request.count):
@@ -824,17 +995,19 @@ async def add_combatants(request: AddRequest):
                                   label=store.next_label(request.slug),
                                   initiative=request.initiative)
             encounter.order.insert(position + offset, combatant)
+            if limited:
+                store.add_public(combatant)
         if encounter.active_index is not None and position <= encounter.active_index:
             encounter.active_index += request.count   # same creature keeps the turn
         store.remember(request.slug)
         await store.commit()      # commit() also starts the clip download if it's in the cloud
     if store.encounter.active_index is not None:
         store.start_fan_sync()    # joined a running fight: upload it if needed
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 @app.post("/api/move")
-async def move_combatant(request: MoveRequest):
+async def move_combatant(request: MoveRequest, role: Role = Depends(dm_controls)):
     async with store.lock:
         encounter = store.encounter
         active = store.active()
@@ -843,11 +1016,11 @@ async def move_combatant(request: MoveRequest):
         if active is not None:  # the turn follows the creature, not the row
             encounter.active_index = encounter.order.index(active)
         await store.commit()
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 @app.post("/api/remove")
-async def remove_combatant(request: UidRequest):
+async def remove_combatant(request: UidRequest, role: Role = Depends(dm_controls)):
     async with store.lock:
         encounter = store.encounter
         index = store.index_of(request.uid)
@@ -861,15 +1034,27 @@ async def remove_combatant(request: UidRequest):
                 encounter.active_index = 0        # removed the last creature mid-turn: wrap
                 encounter.round += 1
         await store.commit()
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 @app.post("/api/initiative")
-async def set_initiative(request: InitiativeRequest):
+async def set_initiative(request: InitiativeRequest, role: Role = Depends(viewer)):
     async with store.lock:
-        store.encounter.order[store.index_of(request.uid)].initiative = request.initiative
+        if store.public is not None and role != "dm":
+            # Only what players can see decides the answer, so it can't be used to find hidden changes.
+            shown = next((c for c in store.public.encounter.order if c.uid == request.uid), None)
+            if shown is None:
+                raise HTTPException(404, "Combatant not found")
+            if shown.kind != "character":
+                raise HTTPException(403, "\"DM only\" is on: players can only change characters' scores")
+            shown.initiative = request.initiative
+            for combatant in store.encounter.order:
+                if combatant.uid == request.uid:
+                    combatant.initiative = request.initiative
+        else:
+            store.encounter.order[store.index_of(request.uid)].initiative = request.initiative
         await store.commit()
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 def step_turn(encounter: Encounter, direction: int) -> None:
@@ -903,11 +1088,11 @@ def sort_order(encounter: Encounter, active: Combatant | None) -> None:
 
 
 @app.post("/api/sort")
-async def sort_by_initiative():
+async def sort_by_initiative(role: Role = Depends(dm_controls)):
     async with store.lock:
         sort_order(store.encounter, store.active())
         await store.commit()
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 def turn_already_moved(request: TurnRequest | None) -> bool:
@@ -930,10 +1115,10 @@ def turn_moved(request: TurnRequest | None) -> None:
 
 
 @app.post("/api/next")
-async def next_turn(request: TurnRequest | None = None):
+async def next_turn(request: TurnRequest | None = None, role: Role = Depends(dm_controls)):
     async with store.lock:
         if turn_already_moved(request):
-            return {**store.snapshot(), "ignored": True}
+            return {**store.snapshot(role), "ignored": True}
         encounter = store.encounter
         if not encounter.order:
             raise HTTPException(400, "Initiative is empty")
@@ -950,21 +1135,21 @@ async def next_turn(request: TurnRequest | None = None):
         await store.commit()
     if starting:
         store.start_fan_sync()        # upload any creature not on the fan yet
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 @app.post("/api/prev")
-async def previous_turn(request: TurnRequest | None = None):
+async def previous_turn(request: TurnRequest | None = None, role: Role = Depends(dm_controls)):
     async with store.lock:
         if turn_already_moved(request):
-            return {**store.snapshot(), "ignored": True}
+            return {**store.snapshot(role), "ignored": True}
         encounter = store.encounter
         if encounter.active_index is None:
             raise HTTPException(400, "Fight has not started")
         step_turn(encounter, -1)
         turn_moved(request)
         await store.commit()
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 class DeadRequest(BaseModel):
@@ -973,31 +1158,86 @@ class DeadRequest(BaseModel):
 
 
 @app.post("/api/dead")
-async def set_dead(request: DeadRequest):
+async def set_dead(request: DeadRequest, role: Role = Depends(dm_controls)):
     """Mark a combatant dead (or alive again). Dead monsters are skipped by Next/Prev;
     dead characters still get their turn. A monster killed on its own turn keeps the
     turn until Next."""
     async with store.lock:
         store.encounter.order[store.index_of(request.uid)].dead = request.dead
         await store.commit()
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 @app.post("/api/activate")
-async def activate(request: UidRequest):
+async def activate(request: UidRequest, role: Role = Depends(dm_controls)):
     async with store.lock:
         store.encounter.active_index = store.index_of(request.uid)
         store.encounter.round = max(store.encounter.round, 1)
         await store.commit()
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 @app.post("/api/clear")
-async def clear_initiative():
+async def clear_initiative(role: Role = Depends(dm_controls)):
     async with store.lock:
         store.encounter = Encounter()
         await store.commit()
-    return store.snapshot()
+    return store.snapshot(role)
+
+
+class DMLogin(BaseModel):
+    passcode: str = Field(max_length=200)
+    create: bool = False        # choosing the passcode, the first time
+
+
+class PrivateRequest(BaseModel):
+    on: bool
+
+
+@app.post("/api/dm/login")
+async def dm_login(login: DMLogin, request: Request, response: Response):
+    """Make this browser the DM's. With create, choose the passcode (only if there is none yet)."""
+    address = request.client.host if request.client else "?"
+    if wait := store.dm.wait_seconds(address):
+        raise HTTPException(429, f"Too many wrong passcodes: try again in {wait} s")
+    if login.create:
+        if store.dm.has_passcode:
+            raise HTTPException(409, "Someone has already chosen the DM passcode: enter that one")
+        if len(login.passcode) < MIN_LENGTH:
+            raise HTTPException(400, f"Use at least {MIN_LENGTH} characters")
+        store.dm.set_passcode(login.passcode)
+        await store.broadcast_state()
+    elif not store.dm.has_passcode:
+        raise HTTPException(400, "No DM passcode has been chosen yet")
+    elif not store.dm.matches(login.passcode):
+        store.dm.failed(address)
+        raise HTTPException(401, "Wrong DM passcode")
+    store.dm.succeeded(address)
+    response.set_cookie(COOKIE, store.dm.data["token"], max_age=365 * 86400, httponly=True, samesite="strict")
+    return store.snapshot("dm")
+
+
+@app.post("/api/dm/logout")
+async def dm_logout(response: Response):
+    response.delete_cookie(COOKIE, httponly=True, samesite="strict")
+    return store.snapshot("player")
+
+
+@app.post("/api/dm/private")
+async def set_private(request: PrivateRequest, role: Role = Depends(viewer)):
+    """The "DM only" switch. On: players keep seeing the fight as it is now. Off: they see it all."""
+    if role != "dm":
+        raise HTTPException(403, "Only the DM can change this")
+    async with store.lock:
+        if request.on and store.public is None:
+            store.public = PublicView(encounter=store.encounter.model_copy(deep=True), recent=list(store.recent),
+                                      since=time.strftime("%H:%M"))
+        elif not request.on:
+            store.public = None
+        store._save()
+        await store.broadcast_state()
+        await store.broadcast_fan()
+    return store.snapshot(role)
 
 
 class FanTestRequest(BaseModel):
@@ -1006,12 +1246,12 @@ class FanTestRequest(BaseModel):
 
 
 @app.get("/api/fan/status")
-async def fan_status():
+async def fan_status(role: Role = Depends(dm_controls)):
     return {"drivers": store.fan_status()}
 
 
 @app.post("/api/fan/test")
-async def fan_test(request: FanTestRequest):
+async def fan_test(request: FanTestRequest, role: Role = Depends(dm_controls)):
     """Send one creature or slot to every driver without touching the fight."""
     if request.slug:
         if request.slug not in store.library:
@@ -1036,13 +1276,13 @@ async def fan_test(request: FanTestRequest):
 
 
 @app.get("/api/fan/device")
-async def fan_device():
+async def fan_device(role: Role = Depends(dm_controls)):
     """What the HD42/Holoscope fan reports: its file list (slot order), current clip, connection."""
     return {d.name: d.describe_fan() for d in store.drivers if hasattr(d, "describe_fan")}
 
 
 @app.post("/api/fan/release")
-async def fan_release():
+async def fan_release(role: Role = Depends(dm_controls)):
     """Let go of the fan so the Holoscope app can connect (to upload or manage clips)."""
     for driver in store.drivers:
         if hasattr(driver, "release"):
@@ -1056,7 +1296,7 @@ class FanFileRequest(BaseModel):
 
 
 @app.post("/api/fan/delete")
-async def fan_delete(request: FanFileRequest):
+async def fan_delete(request: FanFileRequest, role: Role = Depends(dm_controls)):
     """Delete one clip from the fan (names as listed by GET /api/fan/device)."""
     for driver in store.drivers:
         if hasattr(driver, "delete"):
@@ -1069,14 +1309,14 @@ async def fan_delete(request: FanFileRequest):
 
 
 @app.post("/api/fan/sync")
-async def fan_sync():
+async def fan_sync(role: Role = Depends(dm_controls)):
     """Upload the current fight's creatures that aren't on the fan yet."""
     store.start_fan_sync()
     return {"started": True}
 
 
 @app.post("/api/fan/claim")
-async def fan_claim():
+async def fan_claim(role: Role = Depends(dm_controls)):
     """Take the fan back after using the Holoscope app (close the app first)."""
     for driver in store.drivers:
         if hasattr(driver, "claim"):
@@ -1086,7 +1326,7 @@ async def fan_claim():
 
 
 @app.post("/api/fan/resync")
-async def fan_resync(request: ResyncRequest):
+async def fan_resync(request: ResyncRequest, role: Role = Depends(dm_controls)):
     """Tell step drivers which slot the fan is really on (after touching it by hand)."""
     for driver in store.drivers:
         if isinstance(driver, StepDriver):
@@ -1099,7 +1339,7 @@ class DisplayRequest(BaseModel):
 
 
 @app.post("/api/display")
-async def set_display_mode(request: DisplayRequest):
+async def set_display_mode(request: DisplayRequest, role: Role = Depends(dm_controls)):
     """Where turns play: the HDMI monitor, or the hologram fan."""
     mode = display_mode_from(request.mode)
     async with store.lock:
@@ -1108,7 +1348,7 @@ async def set_display_mode(request: DisplayRequest):
         if changed:
             store._shown_uid = "__display_switched__"   # re-send the current turn: fan on / off
         await store.commit()          # saves, broadcasts, and downloads the newly needed clips
-    return store.snapshot()
+    return store.snapshot(role)
 
 
 class RotationRequest(BaseModel):
@@ -1116,18 +1356,18 @@ class RotationRequest(BaseModel):
 
 
 @app.post("/api/hdmi/rotation")
-async def set_hdmi_rotation(request: RotationRequest):
+async def set_hdmi_rotation(request: RotationRequest, role: Role = Depends(dm_controls)):
     """Turn the HDMI page clockwise (90 = a monitor mounted in portrait). The kiosk follows at once."""
     async with store.lock:
         store.hdmi_rotation = request.degrees
         store._save()
-        await store.broadcast(store.snapshot())
-    return store.snapshot()
+        await store.broadcast_state()
+    return store.snapshot(role)
 
 
 @app.put("/api/upload")
 async def upload_clip(request: Request, kind: str, filename: str, name: str = "",
-                      tags: str = "", notes: str = "", campaign: str = ""):
+                      tags: str = "", notes: str = "", campaign: str = "", role: Role = Depends(viewer)):
     """
     Body: the raw square MP4. Query: kind (character|monster), filename (original name,
     for the extension and name guessing), optional name, tags (comma-separated), notes,
@@ -1144,6 +1384,8 @@ async def upload_clip(request: Request, kind: str, filename: str, name: str = ""
         raise HTTPException(401, "Upload password required")
     if kind not in KIND_FOLDERS:
         raise HTTPException(400, "Choose Characters or Monsters")
+    if kind == "monster":
+        dm_controls(role)
     if kind == "character":
         campaign = known_campaign(campaign)                              # before receiving anything
     if Path(filename).suffix.lower() not in UPLOAD_EXTENSIONS:          # before receiving anything
@@ -1264,15 +1506,17 @@ async def upload_settings():
 
 
 @app.websocket("/ws")
-async def websocket_endpoint(socket: WebSocket):
+async def websocket_endpoint(socket: WebSocket, screen: bool = False):
+    """?screen=1 is the /holo monitor page."""
     await socket.accept()
-    store.sockets.add(socket)
-    await socket.send_text(json.dumps(store.snapshot()))
+    role: Role = "screen" if screen else viewer(socket)
+    store.sockets[socket] = role
+    await socket.send_text(json.dumps(store.snapshot(role)))
     try:
         while True:
             await socket.receive_text()
     except WebSocketDisconnect:
-        store.sockets.discard(socket)
+        store.sockets.pop(socket, None)
 
 
 if __name__ == "__main__":

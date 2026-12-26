@@ -23,6 +23,19 @@ hdmi_in_hologram: mirror      # the monitor during Hologram turns: off (black) |
 #                              # Usually set with ↻ Screen in the tracker's header instead (remembered).
 
 # ---------------------------------------------------------------------------
+# Sleep: when nobody has used the tracker for this long, the fan goes to standby and the monitor
+# goes black, even if the page is still open or a fight is running. Any click or key wakes them.
+# ---------------------------------------------------------------------------
+sleep_after_hours: 4           # 0 = never
+
+# ---------------------------------------------------------------------------
+# "DM only" switch (header): while on, players see the fight as it was when it was turned on.
+# The DM chooses the passcode on the page the first time (saved as a hash in dm.json; delete
+# that file and restart to choose again). Or set it here, which always wins:
+# ---------------------------------------------------------------------------
+# dm_password: ""
+
+# ---------------------------------------------------------------------------
 # Upload tab
 # ---------------------------------------------------------------------------
 upload_max_mb: 1024            # largest single file

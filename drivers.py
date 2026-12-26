@@ -90,6 +90,10 @@ class HoloDriver(ABC):
         """Display switch set to Monitor while the fan has its own driver: stop showing turns."""
         await self.idle(idle_creature)
 
+    async def sleep(self, idle_creature: Creature | None) -> None:
+        """Nobody has used the tracker for sleep_after_hours: switch off as far as the fan allows."""
+        await self.off(idle_creature)
+
     @abstractmethod
     async def _show(self, creature: Creature) -> None: ...
 
@@ -150,6 +154,9 @@ class HdmiDriver(HoloDriver):
 
     async def off(self, idle_creature: Creature | None) -> None:
         self._report(True, "Hologram mode: HDMI monitor off, the fan shows the turn")
+
+    async def sleep(self, idle_creature: Creature | None) -> None:
+        self._report(True, "asleep: HDMI page black")
 
 
 # --------------------------------------------------------------------------
@@ -952,6 +959,19 @@ class HoloscopeDriver(HoloDriver):
                 self._report(True, "Display set to Monitor: fan paused")
         except Exception as error:  # noqa: BLE001
             self._report(False, f"off: {error}")
+
+    async def sleep(self, idle_creature: Creature | None) -> None:
+        """Motor and LEDs off, whatever the `idle` option says. The fan stays on Wi-Fi."""
+        self._stop_idle()
+        self.wanted = None                          # or hold_clip would start it again
+        if self.released:
+            return                                  # the Holoscope app has the fan
+        try:
+            await self._wait_connected()
+            await self._power(False)
+            self._report(True, "asleep: fan in standby")
+        except Exception as error:  # noqa: BLE001
+            self._report(False, f"sleep: {error}")  # fan_ready() does it on reconnecting
 
     async def idle(self, idle_creature: Creature | None) -> None:
         mode = self.options.get("idle", "standby")

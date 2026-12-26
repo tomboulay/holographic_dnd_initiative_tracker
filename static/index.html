@@ -189,6 +189,31 @@
   body:not(.tab-upload) #upload-view { display: none; }
   body.tab-upload #main { display: none; }
 
+  /* ---------- "DM only" ---------- */
+  .dm-btn.on { background: #3a2b55; border-color: #8d6fd1; color: #e6dbff; }
+  #asleep { position: fixed; inset: 0; z-index: 90; display: grid; place-content: center; justify-items: center; gap: 8px;
+            padding: 20px; text-align: center; background: rgba(8,9,14,.88); cursor: pointer; }
+  #asleep[hidden] { display: none; }
+  #asleep b { font: 600 26px var(--serif); }
+  #asleep span { color: var(--muted); }
+  .dm-note { padding: 8px 12px; font-size: 13px; background: rgba(141,111,209,.14); border-bottom: 1px solid rgba(141,111,209,.4); }
+  .dm-note[hidden], .dm-btn[hidden], #dm-out[hidden] { display: none; }
+  .row .label { min-width: 72px; }
+  .dm-tag { display: inline-block; margin-top: 2px; font-size: 9.5px; font-weight: 700; letter-spacing: .4px; padding: 0 6px; border-radius: 999px; white-space: nowrap;
+            color: #cbb6ff; border: 1px solid rgba(141,111,209,.6); }
+  body.locked #prev, body.locked #next, body.locked #sort, body.locked #clear, body.locked #rotate,
+  body.locked #display-seg, body.locked #display-label, body.locked .row .kill, body.locked .row .x,
+  body.locked #panel-initiative .foot, body.locked header .hint, body.locked .card.monster .add { display: none !important; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
+           padding: 18px; width: min(360px, 90vw); }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog h3 { margin: 0 0 8px; font: 600 18px var(--serif); }
+  dialog p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+  dialog input { width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
+                 color: var(--text); font: inherit; }
+  dialog .err { color: var(--monster); font-size: 13px; min-height: 20px; margin: 6px 0; }
+  dialog .up-row { justify-content: flex-end; }
+
   /* ---------- upload view ---------- */
   #upload-view { flex: 1; display: grid; grid-template-columns: minmax(380px, 1.6fr) minmax(260px, .9fr); gap: 14px;
                  padding: 14px; min-height: 0; }
@@ -244,6 +269,8 @@
   </div>
   <button class="icon-btn" id="rotate"
           title="Turn the HDMI screen's picture 90° clockwise (for a monitor mounted in portrait)">↻ Screen 0°</button>
+  <button class="btn dm-btn" id="dm">🔒 DM only: off</button>
+  <button class="icon-btn" id="dm-out" title="Stop being the DM in this browser" hidden>DM sign out</button>
   <span class="hint fight-only"><kbd>/</kbd> search · <kbd>Space</kbd> next</span>
   <button class="btn fight-only" id="prev">◀ Prev</button>
   <button class="btn primary fight-only" id="next">Start fight</button>
@@ -273,6 +300,7 @@
       <div class="orb" id="orb"></div>
       <div><div class="who" id="who">—</div><div class="sub" id="who-sub">Drag characters and monsters here</div></div>
     </div>
+    <div class="dm-note" id="dm-note" hidden></div>
     <ol class="init-list" id="init-list"></ol>
     <div class="foot hint">Drag to reorder · drag back to a roster to remove · double-click to jump to a turn</div>
   </section>
@@ -341,6 +369,19 @@
   </section>
 </div>
 <div class="toast" id="toast"></div>
+<div id="asleep" role="button" hidden><b>Asleep</b>
+  <span>Nobody has used the tracker for a while, so the fan and monitor are off.</span>
+  <span>Click or press any key to wake them. The fight is just as you left it.</span></div>
+<dialog id="dm-dialog">
+  <form id="dm-form" method="dialog">
+    <h3 id="dm-title"></h3>
+    <p id="dm-help"></p>
+    <input type="password" id="dm-pass" maxlength="200" autocomplete="off" aria-label="DM passcode">
+    <div class="err" id="dm-err"></div>
+    <div class="up-row"><button class="btn" type="button" id="dm-cancel">Cancel</button>
+      <button class="btn primary" type="submit" id="dm-ok"></button></div>
+  </form>
+</dialog>
 
 <script>
 /* ======================================================================
@@ -374,6 +415,32 @@ function toast(message, isError = false) {
   el.classList.add("show");
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => el.classList.remove("show"), 2200);
+}
+
+/* ======================================================================
+   Sleep
+   After sleep_after_hours without anyone using the tracker, the Pi turns the fan and monitor
+   off. Clicks and typing here count as use (reported at most once a minute). While asleep, a
+   cover takes the first click or key, so waking up can't also change the turn.
+   ====================================================================== */
+let lastActivity = 0;
+function noteActivity() {
+  if (state.asleep || Date.now() - lastActivity < 60000) return;
+  lastActivity = Date.now();
+  fetch("/api/activity", { method: "POST" }).catch(() => {});
+}
+for (const type of ["pointerdown", "keydown", "input", "wheel", "touchmove"])
+  addEventListener(type, noteActivity, { capture: true, passive: true });
+$("#asleep").addEventListener("click", () => api("activity"));
+addEventListener("keydown", event => {
+  if (!state.asleep || event.metaKey || event.ctrlKey || event.altKey) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (!event.repeat) api("activity");
+}, true);
+function renderAsleep() {
+  $("#asleep").hidden = !state.asleep;
+  if (state.asleep && $("#dm-dialog").open) $("#dm-dialog").close();      // it would sit on top of the cover
 }
 
 /* ======================================================================
@@ -748,9 +815,96 @@ document.addEventListener("click", event => {
 });
 
 /* ======================================================================
+   "DM only": while it's on, the server sends players the fight as it was when the DM turned
+   it on. They can still add characters and enter characters' scores.
+   ====================================================================== */
+const locked = () => !!state.private && !state.dm;       // this browser is a player's and the switch is on
+
+/** For the DM: how a combatant differs from what players see. */
+function hiddenTag(c) {
+  if (!state.private || !state.dm) return "";
+  const shown = (state.public_order || []).find(p => p.uid === c.uid);
+  if (!shown) return `<br><span class="dm-tag" title="Players don't see this one">HIDDEN</span>`;
+  const was = [shown.label !== c.label && `name: ${shown.label}`,
+               shown.initiative !== c.initiative && `initiative: ${shown.initiative ?? "blank"}`,
+               shown.dead !== c.dead && (shown.dead ? "dead" : "alive")].filter(Boolean);
+  return was.length ? `<br><span class="dm-tag" title="Players still see ${escapeHtml(was.join(", "))}">CHANGED</span>` : "";
+}
+
+function renderDM() {
+  document.body.classList.toggle("locked", locked());
+  const button = $("#dm");
+  if (!button) return;            // pop-out roster window
+  button.textContent = `${state.private ? "🔒" : "🔓"} DM only: ${state.private ? "on" : "off"}`;
+  button.classList.toggle("on", !!state.private);
+  button.title = locked() ? "Are you the DM? Click to enter the passcode"
+    : state.private ? "Players see the fight as it was when you turned this on. Click to show them everything"
+    : "Freeze what players see, so only the DM sees changes to the fight";
+  $("#dm-out").hidden = !state.dm;
+  const note = $("#dm-note");
+  note.hidden = !state.private;
+  if (locked()) {
+    note.textContent = `The DM has frozen this list (${state.private_since}). You can still add characters and enter their initiative.`;
+  } else if (state.private) {
+    const now = new Set(state.encounter.order.map(c => c.uid));
+    const gone = (state.public_order || []).filter(c => !now.has(c.uid)).map(c => c.label);
+    note.textContent = `Players see the list as it was at ${state.private_since}.` +
+      (gone.length ? ` They still see: ${gone.join(", ")}.` : "") + " The monitor and fan show each turn as usual.";
+  }
+}
+
+let socket = null;
+let switchingRole = false;      // reconnect at once after signing in or out
+/** The live connection keeps the role it was opened with, so reopen it (pop-out windows too). */
+function changeRole(tellOthers = true) {
+  switchingRole = true;
+  socket?.close();
+  if (tellOthers) localStorage.setItem("holo.dm", Date.now());
+}
+addEventListener("storage", event => { if (event.key === "holo.dm") changeRole(false); });
+async function setPrivate(on) {
+  const result = await api("dm/private", { on });
+  if (result) toast(on ? "DM only is on: players see the fight as it is now" : "DM only is off: everyone sees the fight");
+}
+function askPasscode() {
+  const create = !state.dm_passcode;
+  $("#dm-title").textContent = create ? "Choose a DM passcode" : "DM passcode";
+  $("#dm-help").textContent = create
+    ? "First time: pick a passcode (4 or more characters). Anyone who knows it can see and change everything."
+    : "Enter the passcode to be the DM in this browser.";
+  $("#dm-ok").textContent = create ? "Save and turn on" : state.private ? "Sign in" : "Sign in and turn on";
+  $("#dm-form").dataset.create = create ? "1" : "";
+  $("#dm-pass").value = $("#dm-err").textContent = "";
+  $("#dm-dialog").showModal();
+  $("#dm-pass").focus();
+}
+$("#dm")?.addEventListener("click", () => state.dm ? setPrivate(!state.private) : askPasscode());
+$("#dm-cancel").addEventListener("click", () => $("#dm-dialog").close());
+$("#dm-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const turnOn = !state.private;
+  try {
+    const response = await fetch("/api/dm/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ passcode: $("#dm-pass").value, create: !!event.target.dataset.create }) });
+    if (!response.ok) {
+      $("#dm-err").textContent = (await response.json().catch(() => ({}))).detail || response.statusText;
+      return;
+    }
+  } catch { $("#dm-err").textContent = "Couldn't reach the tracker"; return; }
+  $("#dm-pass").value = "";
+  $("#dm-dialog").close();
+  changeRole();
+  if (turnOn) setPrivate(true); else toast("You're the DM in this browser");
+});
+$("#dm-out")?.addEventListener("click", async () => {
+  if (await api("dm/logout")) { changeRole(); toast("Signed out: this browser is a player's now"); }
+});
+
+/* ======================================================================
    Initiative list
    ====================================================================== */
 function renderInitiative() {
+  renderDM();
   const list = $("#init-list");
   if (!list) return;    // pop-out roster window
   const { order, active_index, round } = state.encounter;
@@ -768,16 +922,16 @@ function renderInitiative() {
         const info = library[c.slug] || {};
         const active = c.uid === state.active_uid;
         return `
-        <li class="row ${c.kind} ${active ? "active" : ""} ${c.dead ? "dead" : ""}" draggable="true" data-uid="${c.uid}">
+        <li class="row ${c.kind} ${active ? "active" : ""} ${c.dead ? "dead" : ""}" draggable="${!locked()}" data-uid="${c.uid}">
           <span class="pos">${i + 1}</span>
           <span class="mini">${info.thumb_url ? `<img src="${info.thumb_url}" alt="" draggable="false" onerror="this.remove()">` : ""}</span>
-          <span class="label">${escapeHtml(c.label)}</span>
-          ${active ? `<span class="tag">${state.has_fan && displayMode() === "fan"
+          <span class="label">${escapeHtml(c.label)}${hiddenTag(c)}</span>
+          ${active && !locked() ? `<span class="tag">${state.has_fan && displayMode() === "fan"
                                            ? (state.hdmi_shows === "clip" ? "ON FAN + SCREEN" : "ON FAN") : "ON SCREEN"}</span>` : ""}
           ${downloadTag(c.slug)}
           ${c.dead ? `<span class="dead-tag" title="${c.kind === "monster" ? "Skipped by Next" : "Still gets a turn (death saves)"}">${
             c.kind === "monster" ? "DEAD · SKIPPED" : "DOWN"}</span>` : ""}
-          <input type="number" inputmode="numeric" placeholder="init" value="${c.initiative ?? ""}"
+          <input type="number" inputmode="numeric" placeholder="init" value="${c.initiative ?? ""}" ${locked() && c.kind !== "character" ? "disabled" : ""}
                  title="Initiative roll (optional): Start fight puts the order highest first; Sort re-sorts mid-fight">
           <button class="kill" title="${c.dead ? "Alive again" : c.kind === "monster"
             ? "Mark dead: its turns are skipped" : "Mark dead: still gets a turn (death saves)"}">💀</button>
@@ -837,8 +991,8 @@ function renderNowShowing() {
   const active = state.encounter.order.find(c => c.uid === state.active_uid);
   $("#who").textContent = active ? active.label : "—";
   $("#who-sub").textContent = active
-    ? `${active.kind === "character" ? "Character" : "Monster"} · ${state.has_fan && displayMode() === "fan" ? "on the hologram" : "on screen"} now`
-    : (state.encounter.order.length ? "Press Start fight (or Space)" : "Drag characters and monsters here");
+    ? `${active.kind === "character" ? "Character" : "Monster"} · ${state.has_fan && displayMode() === "fan" ? "on the hologram" : "on screen"} ${locked() ? `at ${state.private_since}` : "now"}`
+    : (state.encounter.order.length ? (locked() ? "Waiting for the DM" : "Press Start fight (or Space)") : "Drag characters and monsters here");
   $("#orb").classList.toggle("live", !!active);
   const url = active ? library[active.slug]?.video_url : null;
   if (url === shownVideo) return;
@@ -867,6 +1021,7 @@ const turnOf = s => ({ active_uid: s.active_uid ?? null, round: s.encounter.roun
 let turnQueue = Promise.resolve(null);
 let turnsWaiting = 0;
 function changeTurn(path) {
+  if (locked()) return Promise.resolve(null);
   const seen = turnsWaiting ? null : turnOf(state);
   turnsWaiting++;
   turnQueue = turnQueue.then(async before => {
@@ -901,7 +1056,7 @@ list?.addEventListener("click", event => {
 });
 list?.addEventListener("dblclick", event => {
   const row = event.target.closest(".row");
-  if (row && !event.target.matches("input, button")) api("activate", { uid: row.dataset.uid });
+  if (row && !locked() && !event.target.matches("input, button")) api("activate", { uid: row.dataset.uid });
 });
 
 /* ======================================================================
@@ -1011,7 +1166,7 @@ clearButton.addEventListener("click", () => {
 });
 
 document.addEventListener("keydown", event => {
-  if (event.target.matches("input, textarea")) return;
+  if (event.target.matches("input, textarea") || $("#dm-dialog").open) return;
   if (event.key === "/") {
     event.preventDefault();
     if (document.body.classList.contains("tab-upload")) showTab("fight");
@@ -1033,7 +1188,7 @@ document.addEventListener("keydown", event => {
    Live sync
    ====================================================================== */
 function connect() {
-  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
   socket.onopen = () => $("#conn")?.classList.add("ok");
   socket.onmessage = event => {
     const message = JSON.parse(event.data);
@@ -1043,6 +1198,7 @@ function connect() {
                             JSON.stringify(state.encounter.order.map(c => c.slug));
       const modeChanged = message.display_mode !== state.display_mode || message.hdmi_shows !== state.hdmi_shows;
       state = message;
+      renderAsleep();
       renderFan(message.fan);
       renderDisplaySwitch();
       renderRotation();
@@ -1056,7 +1212,7 @@ function connect() {
       loadLibrary().then(renderCoverage);
     }
   };
-  socket.onclose = () => { $("#conn")?.classList.remove("ok"); setTimeout(connect, 1500); };
+  socket.onclose = () => { $("#conn")?.classList.remove("ok"); setTimeout(connect, switchingRole ? 0 : 1500); switchingRole = false; };
 }
 
 /** Header light: green if every driver's last command worked, red if any failed. */

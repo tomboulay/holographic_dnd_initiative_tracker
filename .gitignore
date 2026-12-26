@@ -12,6 +12,7 @@ venv/
 # Runtime state written by the server / tools (machine-specific, never committed)
 state.json
 slots.json
+dm.json
 fan_clips.json
 *.log
 cloud_cache/

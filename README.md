@@ -109,10 +109,22 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
   reboots. The page is rotated in the browser, so the Pi's display settings stay untouched.
   `/holo?rotate=90` overrides it for one browser.
 
+**Sleep**
+- When nobody has used the tracker for 4 hours, the fan goes to standby (motor and LEDs off) and the
+  monitor goes black, even if the page is still open or a fight is running. Change the time with
+  `sleep_after_hours` in `config.yaml` (`0` = never).
+- Clicking, typing, scrolling or opening the page in any browser counts as use. A page that's just left
+  open doesn't.
+- Open pages show **Asleep**. Click or press any key and the fan and monitor pick up where they left
+  off; that first click or key only wakes them. The fight, turn and settings don't change.
+- The monitor shows a black picture; it isn't switched off, so its backlight may stay on.
+- Fans other than the HD42 do whatever they do when Display is on Monitor, which may not stop them.
+
 ### Several people at once
 
 Any number of laptops, tablets and phones can open `http://<pi>:8000` at the same time. There
-are no accounts and nothing to log in to: everyone sees and controls the **same fight**.
+are no accounts and nothing to log in to: everyone sees and controls the **same fight**, unless
+the DM turns on [DM only](#dm-only).
 
 - **Changes appear everywhere at once**: adding, moving or removing combatants, scores, turns and
   💀 show up in every browser, on the monitor and on the fan. A browser that loses its connection
@@ -124,11 +136,32 @@ are no accounts and nothing to log in to: everyone sees and controls the **same 
   score, the last one saved wins.
 - **Shared by everyone:** the fight, the Display switch and ↻ Screen. **Separate for each
   browser:** the campaign shown in the Characters panel, and searches.
-- **Everyone has full control.** There's no view-only mode and no undo: anyone can remove a
-  combatant or end the fight, and players who open the page can see the monsters waiting in the
-  list. For a surprise, keep the page to the DM and let players watch the monitor or the fan.
-- Only the Upload tab can ask for a password (`upload_password` in `config.yaml`). See
+- **Everyone has full control by default**, and there's no undo: anyone can remove a combatant
+  or end the fight, and players who open the page can see the monsters waiting in the list. For a
+  surprise, turn on [DM only](#dm-only).
+- The Upload tab can ask for a password (`upload_password` in `config.yaml`). See
   [Security](#security).
+
+### DM only
+
+**🔓 DM only** in the header hides the DM's changes from players. The first time, you choose a DM
+passcode; after that, the browser you used stays the DM's until you press **DM sign out**. Enter
+the passcode on any other device to make it a DM's too.
+
+While it's on:
+- **Players see the fight as it was when you turned it on.** Whatever you add, remove, reorder, score
+  or mark dead stays hidden, and the turn on their page doesn't move.
+- **Players can still add characters and enter characters' scores.** These reach your list straight
+  away (new characters go at the end). Everything else is for the DM only: monsters, order, turns,
+  💀, End Fight, the Display switch, ↻ Screen and uploading monster clips.
+- **You see the real fight.** Combatants players can't see are tagged **HIDDEN**, and ones that look
+  different to them **CHANGED** (hover to see what they see).
+- **The monitor and the fan show each turn as usual**, so a hidden monster is revealed on its turn. The
+  monitor's "Next: …" line is left out, so it can't give one away early.
+
+Turn it off and everyone sees the whole fight again. It survives a reboot. Forgot the passcode? Delete
+`dm.json` on the Pi and restart the tracker, or set `dm_password` in `config.yaml`. If it was on, it stays on until you
+sign in with the new passcode and turn it off.
 
 ### Uploading clips
 
@@ -518,6 +551,7 @@ NetworkManager can interfere with this. If it does, set
 | `server.py` | FastAPI app: library scan, on-demand thumbnails, encounter state, REST + WebSocket |
 | `static/index.html` | Tracker: three panes, search, drag-and-drop, keyboard shortcuts |
 | `static/holo.html` | Monitor output (kiosk on HDMI): crossfades on each turn, preloads the next clip |
+| `dm.py` | "DM only" switch: passcode and the DM's cookie |
 | `uploads.py` | Upload tab: names, tags, thumbnail, saves the checked clip to the library |
 | `quarantine.py` | Upload checks: MP4 structure, tracks, full decode, virus scan, sandbox, rebuild |
 | `storage.py` | Clip library: local folder, or cloud via rclone (listing, on-demand downloads, cache) |
@@ -540,14 +574,15 @@ NetworkManager can interfere with this. If it does, set
 `/api/remove {uid}`, `/api/dead {uid, dead}`, `/api/initiative {uid, initiative}`, `/api/activate {uid}`,
 `/api/library/rescan`, `/api/library/download` (fetch every clip in the fight now),
 `/api/display {mode: monitor|fan}`, `/api/hdmi/rotation {degrees: 0|90|180|270}`, `PUT /api/upload?kind=&filename=&name=&tags=&campaign=` (body = the file),
-`/api/campaign {slug, campaign}` (move a character; `""` = no campaign),
+`/api/dm/login {passcode, create}`, `/api/dm/logout`, `/api/dm/private {on}`, `/api/campaign {slug, campaign}` (move a character; `""` = no campaign),
 `/api/fan/test {slug? | slot?}`, `/api/fan/resync {slot}`, `/api/fan/release`, `/api/fan/claim`, `GET /api/fan/device`;
 `GET /api/state`, `/api/library`, `/api/fan/status`; WebSocket `/ws`.
 A creature's slug is `monster/<file name without .mp4>`, or `character/<campaign>/<name>`.
 
 ## Security
 
-- The tracker has **no login**: anyone on the same network can run the fight. Use it on a
+- The tracker has **no login**: anyone on the same network can run the fight, except while
+  [DM only](#dm-only) is on. The DM passcode travels over plain HTTP, so don't reuse a real password. Use it on a
   network you trust (home, or your own travel router), not open venue Wi-Fi.
 - Set `upload_password` in `config.yaml` so only you can add clips. Uploads are checked in
   quarantine and only a rebuilt, clean MP4 reaches the library (see the Upload tab notes above).
