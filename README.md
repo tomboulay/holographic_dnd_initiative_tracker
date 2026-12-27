@@ -77,6 +77,15 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
   every campaign. Moving with 📁 needs clips stored on the Pi; with Google Drive storage, move
   the files in the Drive folder instead.
 
+**Deleting a character**
+- 📁 on the character's card, then **Delete…**, removes their MP4 (with its thumbnail and `.json`) from the
+  library and from the fan. Take them out of the fight first.
+- **Changed your mind?** The files wait 30 days on the Pi in `deleted/<date>/characters/…`. Move them back into
+  `media/characters/` and press ⟳. Change the time with `keep_deleted_days` in `config.yaml` (`0` = delete for good
+  straight away).
+- It asks for the upload password if one is set, and only the DM can do it while [DM only](#dm-only) is on. With
+  Google Drive storage, delete the file in the Drive folder instead.
+
 **Running the fight**
 - **Start fight**, then **Next ▶** (or <kbd>Space</kbd>/<kbd>→</kbd>). **◀ Prev**
   (<kbd>←</kbd>) undoes a turn. The round counter advances at the top of the order.
@@ -153,7 +162,7 @@ While it's on:
   or mark dead stays hidden, and the turn on their page doesn't move.
 - **Players can still add characters and enter characters' scores.** These reach your list straight
   away (new characters go at the end). Everything else is for the DM only: monsters, order, turns,
-  💀, End Fight, the Display switch, ↻ Screen and uploading monster clips.
+  💀, End Fight, the Display switch, ↻ Screen, uploading monster clips and deleting characters.
 - **You see the real fight.** Combatants players can't see are tagged **HIDDEN**, and ones that look
   different to them **CHANGED** (hover to see what they see).
 - **The monitor and the fan show each turn as usual**, so a hidden monster is revealed on its turn. The
@@ -575,6 +584,7 @@ NetworkManager can interfere with this. If it does, set
 `/api/library/rescan`, `/api/library/download` (fetch every clip in the fight now),
 `/api/display {mode: monitor|fan}`, `/api/hdmi/rotation {degrees: 0|90|180|270}`, `PUT /api/upload?kind=&filename=&name=&tags=&campaign=` (body = the file),
 `/api/dm/login {passcode, create}`, `/api/dm/logout`, `/api/dm/private {on}`, `/api/campaign {slug, campaign}` (move a character; `""` = no campaign),
+`/api/character/delete {slug}` (header `X-Upload-Password` if one is set),
 `/api/fan/test {slug? | slot?}`, `/api/fan/resync {slot}`, `/api/fan/release`, `/api/fan/claim`, `GET /api/fan/device`;
 `GET /api/state`, `/api/library`, `/api/fan/status`; WebSocket `/ws`.
 A creature's slug is `monster/<file name without .mp4>`, or `character/<campaign>/<name>`.

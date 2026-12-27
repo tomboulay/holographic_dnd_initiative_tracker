@@ -124,6 +124,7 @@
   .menu button:hover { background: var(--panel-2); }
   .menu button.on::before { content: "✓"; position: absolute; left: 7px; color: var(--active); }
   .menu button:disabled { color: var(--muted); }
+  .menu button.delete { color: var(--monster); }
   .menu hr { border: none; border-top: 1px solid var(--line); margin: 4px 0; }
 
   /* ---------- initiative ---------- */
@@ -546,7 +547,8 @@ function openCampaignMenu(button) {
   menu.dataset.slug = slug;
   menu.innerHTML = `<div class="menu-title">Move ${escapeHtml(creature.name)} to</div>` +
     campaignNames().map(name => item(name, name, name === current)).join("") +
-    item(NO_CAMPAIGN, "No campaign", !current) + "<hr>" + item(NEW_CAMPAIGN, "New campaign…", false);
+    item(NO_CAMPAIGN, "No campaign", !current) + "<hr>" + item(NEW_CAMPAIGN, "New campaign…", false) +
+    (locked() ? "" : `<hr><button class="delete" data-delete>Delete ${escapeHtml(creature.name)}…</button>`);
   document.body.append(menu);
   const box = button.getBoundingClientRect();
   const width = menu.offsetWidth, height = menu.offsetHeight;
@@ -568,12 +570,38 @@ async function moveToCampaign(slug, choice) {
   toast(`Moved ${name} to ${campaign || "no campaign"}${hidden ? ` (shown under ${campaign || "No campaign"})` : ""}`);
 }
 
+async function deleteCharacter(slug) {
+  const creature = library[slug];
+  if (!creature) return;
+  if (state.encounter.order.some(c => c.slug === slug)) {
+    toast(`${creature.name} is in the fight: take them out of the list first`, true);
+    return;
+  }
+  const where = creature.campaign ? ` (${creature.campaign})` : "";
+  if (!confirm(`Delete ${creature.name}${where}?\n\nTheir MP4 is removed from the library for everyone.`)) return;
+  const send = password => fetch("/api/character/delete", {
+    method: "POST", body: JSON.stringify({ slug }),
+    headers: { "Content-Type": "application/json", ...(password ? { "X-Upload-Password": password } : {}) } });
+  let response = await send($("#up-pass")?.value);
+  if (response.status === 401) {                     // upload_password is set in config.yaml
+    const password = prompt("Upload password:");
+    if (!password) return;
+    response = await send(password);
+  }
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) { toast(result.detail || response.statusText, true); return; }
+  toast(`Deleted ${creature.name}` + (result.kept_days ? ` (kept on the Pi for ${result.kept_days} days)` : ""));
+}
+
 document.addEventListener("click", event => {
   const campButton = event.target.closest(".card .camp");
   if (campButton) { event.stopPropagation(); openCampaignMenu(campButton); return; }
   const choice = event.target.closest(".menu button[data-campaign]");
   const menu = event.target.closest(".menu");
   if (choice) { closeCampaignMenu(); moveToCampaign(menu.dataset.slug, choice.dataset.campaign); return; }
+  if (event.target.closest(".menu button[data-delete]")) {
+    closeCampaignMenu(); deleteCharacter(menu.dataset.slug); return;
+  }
   if (!menu) closeCampaignMenu();
 }, true);
 addEventListener("keydown", event => { if (event.key === "Escape") closeCampaignMenu(); });
@@ -684,7 +712,7 @@ function cardHtml(creature, query, isHighlighted, showCampaign = campaignChoice 
       </div>
       <button class="add" title="Add to initiative">+</button>
       ${creature.kind === "character"
-        ? `<button class="camp" title="Campaign: ${escapeHtml(creature.campaign || "none")} · click to move">📁</button>` : ""}
+        ? `<button class="camp" title="Campaign: ${escapeHtml(creature.campaign || "none")} · click to move or delete">📁</button>` : ""}
     </div>`;
 }
 

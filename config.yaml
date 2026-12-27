@@ -40,6 +40,7 @@ sleep_after_hours: 4           # 0 = never
 # ---------------------------------------------------------------------------
 upload_max_mb: 1024            # largest single file
 upload_password: ""            # set a password to stop anyone else on your network adding clips
+keep_deleted_days: 30          # deleted characters' files wait in deleted/ this long (0 = delete for good straight away)
 # Uploads wait in quarantine_dir (outside media/) until they pass every check in quarantine.py:
 # a clean MP4 structure, one video track that decodes without errors, optional virus scan.
 # Only a rebuilt copy (video only, metadata removed) reaches the library; failures are deleted.

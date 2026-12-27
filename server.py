@@ -86,11 +86,13 @@ def load_config() -> dict[str, Any]:
     config.setdefault("hdmi_rotation", 0)               # HDMI page turned clockwise: 0 | 90 | 180 | 270 (90 = portrait)
     config.setdefault("upload_max_mb", 1024)
     config.setdefault("quarantine_dir", "./quarantine")  # uploads wait here (outside media/) until checked
+    config.setdefault("deleted_dir", "./deleted")       # deleted characters' files wait here (outside media/)...
+    config.setdefault("keep_deleted_days", 30)          # ...this long; 0 = delete for good straight away
     config.setdefault("upload_password", "")            # set to require a password on the Upload tab
     config.setdefault("dm_password", "")                # passcode for the "DM only" switch; empty = chosen on the page
     config.setdefault("dm_file", "./dm.json")
     config.setdefault("sleep_after_hours", 4)           # nobody using the tracker: fan off, monitor black; 0 = never
-    for key in ("media_root", "thumb_cache", "state_file", "slots_file", "quarantine_dir", "dm_file"):
+    for key in ("media_root", "thumb_cache", "state_file", "slots_file", "quarantine_dir", "deleted_dir", "dm_file"):
         path = Path(config[key]).expanduser()
         config[key] = path if path.is_absolute() else (APP_DIR / path).resolve()
     return config
@@ -124,6 +126,8 @@ def display_mode_from(value: Any) -> str | None:
     return value if value in DISPLAY_MODES else None
 
 QUARANTINE_DIR: Path = CONFIG["quarantine_dir"]
+DELETED_DIR: Path = CONFIG["deleted_dir"]
+KEEP_DELETED_DAYS = float(CONFIG["keep_deleted_days"] or 0)
 UPLOAD_CHECKS = CheckSettings.from_config(CONFIG)
 
 
@@ -555,6 +559,22 @@ class EncounterStore:
         if todo:
             await self.broadcast({"type": "notice", "message": f"Fan clips ready ({len(todo)} uploaded)"})
 
+    async def delete_from_fan(self, slug: str) -> None:
+        """A character was deleted: free the space of its copy on the fan. If the fan is away the
+        copy stays there; it's harmless."""
+        async with self._sync_lock:                    # not while clips are being uploaded
+            for driver in (d for d in self.drivers if hasattr(d, "upload")):
+                name = None if slug in CLIPS.entries else driver.fan_file_for(slug)    # uploaded again: keep
+                if name is None or name not in driver.files or not driver.connected.is_set():
+                    continue
+                try:
+                    await driver.delete(name)
+                    log.info("Deleted %s from the fan (%s)", slug, name)
+                except Exception as error:  # noqa: BLE001
+                    log.warning("Could not delete %s from the fan: %s", slug, error)
+        if self._sync_again:                           # a sync was asked for meanwhile
+            self.start_fan_sync()
+
     def fan_status(self) -> list[dict[str, Any]]:
         return [{"driver": d.name, **d.status} for d in self.drivers]
 
@@ -823,6 +843,7 @@ async def lifespan(_app: FastAPI):
             options = entry.setdefault("options", {}) or {}
             entry["options"] = options
             options["clip_map"] = str(APP_DIR / options.get("clip_map", "fan_clips.json"))
+    await asyncio.to_thread(purge_deleted)
     store = EncounterStore(build_drivers(CONFIG["drivers"]), await build_library())
     log.info("Fan drivers: %s", ", ".join(d.name for d in store.drivers))
     for driver in store.drivers:
@@ -1365,6 +1386,13 @@ async def set_hdmi_rotation(request: RotationRequest, role: Role = Depends(dm_co
     return store.snapshot(role)
 
 
+def check_upload_password(request: Request) -> None:
+    password = CONFIG.get("upload_password") or ""
+    if password and not hmac.compare_digest(request.headers.get("x-upload-password", "").encode(),
+                                            str(password).encode()):
+        raise HTTPException(401, "Upload password required")
+
+
 @app.put("/api/upload")
 async def upload_clip(request: Request, kind: str, filename: str, name: str = "",
                       tags: str = "", notes: str = "", campaign: str = "", role: Role = Depends(viewer)):
@@ -1378,10 +1406,7 @@ async def upload_clip(request: Request, kind: str, filename: str, name: str = ""
     copy that passes every check in quarantine.py reaches the library. The quarantine folder
     is deleted afterwards either way, so a rejected file is gone.
     """
-    password = CONFIG.get("upload_password") or ""
-    if password and not hmac.compare_digest(request.headers.get("x-upload-password", "").encode(),
-                                            str(password).encode()):
-        raise HTTPException(401, "Upload password required")
+    check_upload_password(request)
     if kind not in KIND_FOLDERS:
         raise HTTPException(400, "Choose Characters or Monsters")
     if kind == "monster":
@@ -1440,6 +1465,13 @@ def known_campaign(raw: str) -> str:
     return existing.get(campaign.lower(), campaign) if campaign else ""
 
 
+def remove_empty_folders(folder: Path, top: Path) -> None:
+    """Tidy up an emptied campaign folder (and its parents, up to `top`)."""
+    while folder != top and top in folder.parents and not any(folder.iterdir()):
+        folder.rmdir()
+        folder = folder.parent
+
+
 class CampaignRequest(BaseModel):
     slug: str
     campaign: str = ""          # "" = not in a campaign (straight in characters/)
@@ -1480,11 +1512,7 @@ async def set_campaign(request: CampaignRequest):
         CLIPS.local_file(target_folder).mkdir(parents=True, exist_ok=True)
         for source, target in moves.items():
             os.rename(CLIPS.local_file(source), CLIPS.local_file(target))
-        folder = CLIPS.local_file(clip_folder)                 # tidy up an emptied campaign folder
-        top = CLIPS.local_file(kind_folder)
-        while folder != top and top in folder.parents and not any(folder.iterdir()):
-            folder.rmdir()
-            folder = folder.parent
+        remove_empty_folders(CLIPS.local_file(clip_folder), CLIPS.local_file(kind_folder))
         cached = THUMB_CACHE / kind_folder / f"{entry.stem}.jpg"
         if cached.exists():
             moved = THUMB_CACHE / kind_folder / f"{new_stem}.jpg"
@@ -1495,6 +1523,81 @@ async def set_campaign(request: CampaignRequest):
     log.info("Moved %s to %s", entry.slug, f"campaign {campaign}" if campaign else "no campaign")
     await rescan({entry.slug: new_slug}, moves)
     return {"slug": new_slug, "campaign": campaign}
+
+
+class DeleteRequest(BaseModel):
+    slug: str
+
+
+@app.post("/api/character/delete")
+async def delete_character(body: DeleteRequest, request: Request, role: Role = Depends(dm_controls)):
+    """
+    Take a character's MP4 (with the .json and image next to it) out of the library. The files
+    wait in deleted/ for keep_deleted_days, so a mistake can be undone by moving them back.
+    Not while the character is in the fight. Needs the upload password, if one is set.
+    Local library only: for a cloud library, delete the file in the cloud folder.
+    """
+    check_upload_password(request)
+    if not isinstance(CLIPS, LocalStore):
+        raise HTTPException(400, "This is a cloud library: delete the file in the cloud folder, then rescan")
+    async with store.lock:                             # nobody can add the character meanwhile
+        entry = CLIPS.entries.get(body.slug)
+        if entry is None or entry.kind != "character" or entry.clip is None:
+            raise HTTPException(404, "Unknown character")
+        if any(c.slug == entry.slug for c in store.encounter.order):
+            raise HTTPException(409, f"{entry.name_stem} is in the fight: take them out of the list first")
+        if store.public and any(c.slug == entry.slug for c in store.public.encounter.order):
+            raise HTTPException(409, f"Players still see {entry.name_stem} in their list: turn off DM only first")
+        clip_folder = entry.clip.path.rsplit("/", 1)[0]
+        files = [relative for relative in (entry.clip.path, entry.image, entry.meta_file)
+                 if relative and relative.rsplit("/", 1)[0] == clip_folder]
+        try:
+            await asyncio.to_thread(discard_files, files)
+        except OSError as error:
+            log.exception("Deleting %s failed", entry.slug)
+            raise HTTPException(500, f"Could not delete {entry.name_stem}: {error}") from None
+        THUMB_CACHE.joinpath(KIND_FOLDERS["character"], f"{entry.stem}.jpg").unlink(missing_ok=True)
+        CLIPS.entries.pop(entry.slug)
+        store.library.pop(entry.slug, None)
+    log.info("Deleted %s (%s)", entry.slug, f"kept in {DELETED_DIR} for {KEEP_DELETED_DAYS:g} days"
+             if KEEP_DELETED_DAYS > 0 else "for good")
+    await store.broadcast({"type": "library_changed"})
+    await rescan()
+    asyncio.create_task(store.delete_from_fan(entry.slug))
+    return {"slug": entry.slug, "name": entry.name_stem, "kept_days": max(KEEP_DELETED_DAYS, 0)}
+
+
+def discard_files(files: list[str]) -> None:
+    """Move library files to deleted/<date>-<time>-<id>/<same path>, or delete them if none are kept."""
+    if KEEP_DELETED_DAYS > 0:
+        folder = DELETED_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
+        for relative in files:
+            target = folder / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(CLIPS.local_file(relative), target)
+    else:
+        for relative in files:
+            CLIPS.local_file(relative).unlink(missing_ok=True)
+    # The files were all in one folder: the clip's.
+    remove_empty_folders(CLIPS.local_file(files[0]).parent, CLIPS.local_file(files[0].split("/", 1)[0]))
+    purge_deleted()
+
+
+def purge_deleted() -> None:
+    """Remove what has been in deleted/ longer than keep_deleted_days. Only touches folders named
+    by discard_files(), going by the date in the name."""
+    if KEEP_DELETED_DAYS <= 0 or not DELETED_DIR.is_dir():
+        return                                         # 0: leave what an earlier setting kept
+    for folder in DELETED_DIR.iterdir():
+        if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", folder.name) or folder.is_symlink():
+            continue
+        try:
+            deleted_at = time.mktime(time.strptime(folder.name[:15], "%Y%m%d-%H%M%S"))
+        except ValueError:
+            continue
+        if time.time() - deleted_at > KEEP_DELETED_DAYS * 86400:
+            shutil.rmtree(folder, ignore_errors=True)
+            log.info("Removed %s: deleted more than %g days ago", folder.name, KEEP_DELETED_DAYS)
 
 
 @app.get("/api/upload/settings")

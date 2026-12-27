@@ -17,6 +17,7 @@ fan_clips.json
 *.log
 cloud_cache/
 quarantine/
+deleted/
 config.yaml.bak*
 
 # Clip library: nothing under media/ is committed except the one demo clip
