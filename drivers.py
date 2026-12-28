@@ -934,8 +934,8 @@ class HoloscopeDriver(HoloDriver):
         except asyncio.TimeoutError:
             raise RuntimeError("fan not connected - is it on and on the same Wi-Fi? "
                                "Close the Holoscope app; only one controller can hold it") from None
-        for _ in range(60):                         # its clip list follows within a moment: without it
-            if "files" in self.ready_parts:         # every clip would seem to be missing
+        for _ in range(60):                         # its clip list and status follow within a moment: until
+            if len(self.ready_parts) == 2:          # then every clip seems missing, and standby goes unnoticed
                 break
             await asyncio.sleep(0.05)
 
