@@ -493,6 +493,9 @@ class HoloscopeDriver(HoloDriver):
       clip_map: fan_clips.json # which fan file holds which creature (written by the tracker)
       fps: 19.25               # frame rate of uploaded clips (what the Holoscope app uses)
       mirror: false            # flip uploaded clips left-right
+      clean_up: true           # between fights, delete duplicates and unused monsters from the fan
+      monster_days: 30         # ...monsters not shown for this long (0 = however long)
+      max_clips: 200           # ...and above this many clips, the least recently shown monsters
     """
     name = "holoscope"
     needs_slot = False                           # works out its own slots (uploads + slots.json)
@@ -504,6 +507,7 @@ class HoloscopeDriver(HoloDriver):
     RESUME = bytes.fromhex("5a0404f5")
     LOOP_ALL = bytes.fromhex("5a0505f5")
     LOOP_SINGLE = bytes.fromhex("5a0606f5")
+    MAX_CLIPS = 255                              # "play clip N" has one byte for N
 
     def __init__(self, options):
         super().__init__(options)
@@ -520,6 +524,8 @@ class HoloscopeDriver(HoloDriver):
         self.last_command = 0.0
         self.released = False
         self.powered: bool | None = None      # status flag 0x40
+        self.last_power = float("-inf")       # when we last switched it
+        self.deleting: str | None = None      # file being deleted: it's meant to go from the list
         self.uploading: str | None = None     # creature being uploaded (blocks other commands)
         self.upload_ready = asyncio.Event()   # fan's 5A 0E 0E F5
         self.files_changed = asyncio.Event()
@@ -697,7 +703,8 @@ class HoloscopeDriver(HoloDriver):
                 return
             self.playing = bool(frame[2] & 0x08)
             self.cycling = bool(frame[2] & 0x04)
-            self.powered = bool(frame[2] & 0x40)
+            if time.monotonic() - self.last_power > 2:      # else it may be from before the command
+                self.powered = bool(frame[2] & 0x40)
             self.clip = frame[3]
             self._heard("status")
             if self.send_lock.locked():
@@ -738,11 +745,13 @@ class HoloscopeDriver(HoloDriver):
 
     async def _power(self, on: bool) -> None:
         if on and self.powered is False:
+            self.last_power = time.monotonic()
             await self._send(self.POWER_ON)
             self.powered = True
             await asyncio.sleep(1.5)            # let it spin up before choosing a clip
         elif not on and self.powered is not False:
             self.powered = False                    # first: if this is interrupted, the next turn powers up
+            self.last_power = time.monotonic()
             await self._send(self.POWER_OFF)
 
     # ---- clips on the fan ---------------------------------------------------
@@ -757,14 +766,46 @@ class HoloscopeDriver(HoloDriver):
         temporary.write_text(json.dumps(self.clip_map, indent=1, sort_keys=True))
         os.replace(temporary, self.clip_map_path)
 
+    FORGET_AFTER = 86400                         # seconds a clip must be off the fan's list
+
     def _forget_missing(self) -> None:
-        """Clips deleted from the fan (e.g. with the app) are no longer mapped."""
+        """Clips deleted from the fan (e.g. with the app) are no longer mapped, but only once they've
+        been off its list for a day: the fan has sent lists with clips left out that were still there."""
         if not self.files:
             return
-        gone = [name for name in self.clip_map if name not in self.files]
-        for name in gone:
-            del self.clip_map[name]
-        if gone:
+        now, changed, missing = time.time(), False, []
+        for name, info in list(self.clip_map.items()):
+            if name in self.files:
+                changed |= info.pop("missing", None) is not None
+            elif name == self.deleting:
+                continue
+            elif "missing" not in info:
+                info["missing"], changed = now, True
+                missing.append(name)
+            elif now - info["missing"] > self.FORGET_AFTER:
+                del self.clip_map[name]
+                changed = True
+        if missing:
+            log.warning("[holoscope] the fan's list (%d clips) leaves out %s", len(self.files), ", ".join(missing))
+        if changed:
+            self._save_map()
+
+    @property
+    def list_incomplete(self) -> bool:
+        """Clips we know of have just gone from the fan's list. Clips are deleted by their position in
+        it, so nothing may be deleted until that's settled."""
+        return not self.files or any("missing" in info for info in self.clip_map.values())
+
+    def copies_of(self, slug: str) -> list[str]:
+        """The fan files holding this creature's clip, newest upload first."""
+        names = [n for n, info in self.clip_map.items() if info.get("slug") == slug and n in self.files]
+        return sorted(names, key=lambda n: self.clip_map[n].get("uploaded", 0), reverse=True)
+
+    def _note_used(self, slot: int) -> None:
+        """Remember when a clip was last shown (saved at most once an hour: it's an SD card)."""
+        info = self.clip_map.get(self.files[slot]) if slot < len(self.files) else None
+        if info is not None and time.time() - info.get("used", 0) > 3600:
+            info["used"] = round(time.time())
             self._save_map()
 
     def rename_slug(self, renamed: dict[str, str], moved: dict[str, str]) -> None:
@@ -780,7 +821,8 @@ class HoloscopeDriver(HoloDriver):
 
     def fan_file_for(self, slug: str, source: dict[str, Any] | None = None) -> str | None:
         """The fan file holding this creature's clip (the current version, if `source` given)."""
-        for name, info in self.clip_map.items():
+        newest_first = sorted(self.clip_map.items(), key=lambda item: item[1].get("uploaded", 0), reverse=True)
+        for name, info in newest_first:
             if info.get("slug") == slug and (not self.files or name in self.files):
                 if source is None or all(info.get(k) == v for k, v in source.items()):
                     return name
@@ -802,6 +844,8 @@ class HoloscopeDriver(HoloDriver):
     async def upload(self, payload: bytes, slug: str, label: str, source: dict[str, Any]) -> str:
         """Send one converted clip (holoscope_format.encode_clip) to the fan. Returns its file name."""
         await self._wait_connected(10)
+        if len(self.files) >= self.MAX_CLIPS:
+            raise RuntimeError(f"the fan is full ({self.MAX_CLIPS} clips): clean it up on the Upload tab")
         old = self.fan_file_for(slug)
         name = self._new_name()
         file_name = f"{name}.mp4".encode()
@@ -841,25 +885,46 @@ class HoloscopeDriver(HoloDriver):
             finally:
                 self.uploading = None
                 self._lock_owner = None
-        self.clip_map[name] = {"slug": slug, "name": label, **source}
+        self.clip_map[name] = {"slug": slug, "name": label, **source,
+                               "uploaded": round(time.time()), "used": round(time.time())}
         self._save_map()
         self._report(True, f"{label}: uploaded to the fan ({len(payload) / 1e6:.1f} MB in {seconds:.0f} s)")
         if old and old != name:
-            await self.delete(old)                   # replaced by a newer render
+            try:
+                await self.delete(old)               # replaced by a newer render
+            except RuntimeError as error:            # the new one is there; cleaning up gets the old one later
+                log.warning("[holoscope] old copy of %s not deleted: %s", label, error)
         return name
 
     async def delete(self, name: str) -> None:
+        """Delete one clip, and check that it, and nothing else, has gone from the fan's list."""
+        if self.send_lock.locked():
+            async with self.send_lock:              # an upload changes the positions: wait for it
+                pass
         if name not in self.files:
             raise RuntimeError(f"{name} is not on the fan")
-        number = self.files.index(name) + 1
-        self.files_changed.clear()
-        await self._send(bytes([0x5A, 0x80, number, number, 0xF5]))
+        if self.list_incomplete:
+            raise RuntimeError("the fan's clip list looks incomplete, so nothing was deleted")
+        before = list(self.files)
+        number = before.index(name) + 1
+        self.deleting = name
         try:
-            await asyncio.wait_for(self.files_changed.wait(), 5)
-        except asyncio.TimeoutError:
-            pass
+            self.files_changed.clear()
+            await self._send(bytes([0x5A, 0x80, number, number, 0xF5]))
+            deadline = time.monotonic() + 8
+            while name in self.files:
+                self.files_changed.clear()
+                try:
+                    await asyncio.wait_for(self.files_changed.wait(), max(0.01, deadline - time.monotonic()))
+                except asyncio.TimeoutError:
+                    raise RuntimeError(f"the fan didn't confirm deleting {name}") from None
+        finally:
+            self.deleting = None
         self.clip_map.pop(name, None)
         self._save_map()
+        lost = [other for other in before if other != name and other not in self.files]
+        if lost:
+            raise RuntimeError(f"after deleting {name} the fan's list also leaves out {', '.join(lost)}")
 
     async def _wait_connected(self, seconds: float = 4) -> None:
         if self.released:
@@ -869,6 +934,10 @@ class HoloscopeDriver(HoloDriver):
         except asyncio.TimeoutError:
             raise RuntimeError("fan not connected - is it on and on the same Wi-Fi? "
                                "Close the Holoscope app; only one controller can hold it") from None
+        for _ in range(60):                         # its clip list follows within a moment: without it
+            if "files" in self.ready_parts:         # every clip would seem to be missing
+                break
+            await asyncio.sleep(0.05)
 
     # ---- between-fights clip (idle: clip) --------------------------------------
     @property
@@ -943,6 +1012,7 @@ class HoloscopeDriver(HoloDriver):
             return
         self.wanted = creature.slot
         await self._send(self.play_frame(creature.slot))
+        self._note_used(creature.slot)
         name = self.files[creature.slot] if self.files else f"#{creature.slot + 1}"
         self._report(True, f"{creature.name}: fan clip {creature.slot + 1} ({name})")
 

@@ -90,6 +90,9 @@ drivers:
       idle_minutes: 10         # idle: clip only: go to standby after this many minutes without a fight (0 = never)
       fps: 19.25               # frame rate of clips the tracker uploads (what the Holoscope app uses)
       mirror: false            # flip uploaded clips left-right
+      clean_up: true           # between fights, delete duplicates and unused monsters from the fan (it can play 255 clips)
+      monster_days: 30         # ...monsters not shown for this long (0 = keep them however long)
+      max_clips: 200           # ...and above this many clips, the least recently shown monsters
       # Starting a fight uploads every creature in it that isn't on the fan yet (about 30 s
       # per 10 s clip); fan_clips.json remembers which fan file is which creature.
 

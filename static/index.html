@@ -349,6 +349,11 @@
     <div class="panel-head"><h2>Library</h2><span class="count" id="lib-storage"></span></div>
     <div class="up-body">
       <table class="cov" id="coverage"></table>
+      <div id="fan-clips" hidden>
+        <p class="note" id="fan-clips-text"></p>
+        <div class="up-row"><button class="btn" id="fan-clean">Clean up now</button>
+          <button class="btn" id="fan-unknown" hidden></button></div>
+      </div>
       <p class="note">
         Each creature has one <b>square</b> clip (e.g. 1024×1024). The fan converts it itself, and the
         monitor shows it as it is. A file with the same name <b>replaces</b> the old one.
@@ -1236,6 +1241,8 @@ function connect() {
       toast(message.message, message.error);
     } else if (message.type === "fan") {
       renderFan(message.fan);
+    } else if (message.type === "fan_clips") {
+      if (document.body.classList.contains("tab-upload")) loadFanClips();
     } else if (message.type === "library_changed") {
       loadLibrary().then(renderCoverage);
     }
@@ -1266,7 +1273,7 @@ function showTab(tab) {
   document.body.classList.toggle("tab-upload", upload);
   $("#tab-fight").classList.toggle("on", !upload);
   $("#tab-upload").classList.toggle("on", upload);
-  if (upload) { renderCoverage(); loadUploadSettings(); }
+  if (upload) { renderCoverage(); loadUploadSettings(); loadFanClips(); }
   history.replaceState(null, "", upload ? "#upload" : location.pathname + location.search);
 }
 $("#tab-fight")?.addEventListener("click", () => showTab("fight"));
@@ -1559,6 +1566,45 @@ addEventListener("drop", e => {
 });
 
 /** How many creatures are in the library. */
+/* What's on the fan (it can play 255 clips), and cleaning it up. */
+let fanClips = null;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+async function loadFanClips() {
+  const box = $("#fan-clips");
+  if (!box) return;
+  const response = await fetch("/api/fan/clips").catch(() => null);
+  fanClips = response?.ok ? await response.json() : null;       // no such fan, or players during DM only
+  box.hidden = !fanClips;
+  if (!fanClips) return;
+  const f = fanClips, extra = f.duplicates.length + f.deleted.length;
+  $("#fan-clips-text").innerHTML = !f.connected ? "<b>Fan clips:</b> the fan isn't connected." :
+    `<b>Fan clips: ${f.count} of ${f.limit}</b> · ${plural(f.characters, "character")}, ${plural(f.monsters, "monster")}` +
+    (extra ? `, including ${plural(extra, "duplicate or leftover")}` : "") +
+    (f.unrecognized.length ? `, ${f.unrecognized.length} not from this tracker` : "") + ". " +
+    (f.automatic ? `Between fights the tracker removes duplicates${f.monster_days > 0 ? `, monsters not used for ${f.monster_days} days` : ""}
+       and, above ${f.max_clips} clips, the least recently used monsters. They're uploaded again when needed.` : "");
+  const clean = $("#fan-clean"), unknown = $("#fan-unknown");
+  clean.disabled = !f.connected || !(extra + f.removable_monsters.length);
+  unknown.hidden = !f.connected || !f.unrecognized.length;
+  unknown.textContent = `Remove ${f.unrecognized.length} not from this tracker`;
+}
+async function cleanFan(body, question) {
+  if (!confirm(question)) return;
+  const result = await api("fan/cleanup", body);
+  if (result) toast(result.deleting ? `Removing ${plural(result.deleting, "clip")} from the fan…` : "Nothing to remove");
+}
+$("#fan-clean")?.addEventListener("click", () => {
+  const f = fanClips, lines = [];
+  if (f.duplicates.length) lines.push(`Duplicates: ${f.duplicates.join(", ")}`);
+  if (f.deleted.length) lines.push(`No longer in the library: ${f.deleted.join(", ")}`);
+  if (f.removable_monsters.length) lines.push(`Monsters not in the list: ${f.removable_monsters.join(", ")}`);
+  cleanFan({ monsters: true }, `Remove these from the fan?\n\n${lines.join("\n\n")}\n\nThe library isn't touched, ` +
+    "and monsters are uploaded again when a fight needs them.");
+});
+$("#fan-unknown")?.addEventListener("click", () => cleanFan({ unrecognized: true },
+  `Remove ${plural(fanClips.unrecognized.length, "clip")} this tracker didn't upload?\n\n${fanClips.unrecognized.join(", ")}\n\n` +
+  "They were probably put on the fan with the Holoscope app. The tracker can't bring them back."));
+
 function renderCoverage() {
   const table = $("#coverage");
   if (!table) return;

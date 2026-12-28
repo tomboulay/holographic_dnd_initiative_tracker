@@ -104,6 +104,7 @@ CLIPS: ClipStore = build_store(CONFIG, APP_DIR)
 IS_CLOUD = CLIPS.backend != "local"
 RESCAN_MINUTES = float((CONFIG.get("storage") or {}).get("rescan_minutes", 15 if IS_CLOUD else 0))
 SLEEP_AFTER_HOURS = float(CONFIG["sleep_after_hours"] or 0)       # 0 = never
+TIDY_SECONDS = 60
 DISPLAY_MODES = ("monitor", "fan")
 _OLD_DISPLAY_MODES = {"flat": "monitor", "polar": "fan"}     # names used before polar clips were dropped
 
@@ -355,6 +356,7 @@ class EncounterStore:
         self.lock = asyncio.Lock()
         self.asleep = False                           # nobody has used the tracker for sleep_after_hours
         self.last_activity = time.monotonic()
+        self.next_tidy = time.monotonic() + 60         # let the fan connect and settle first
         self.last_turn: tuple[str | None, float] = (None, float("-inf"))   # who pressed Next/Prev last, and when
 
     def _load(self) -> SavedState:
@@ -535,6 +537,13 @@ class EncounterStore:
             if driver.fan_file_for(slug, source) is None:
                 todo.append((slug, clip, source))
         options = driver.options
+        too_many = len(driver.files) + len(todo) - driver.MAX_CLIPS
+        if too_many > 0 and not load_slots():          # make room now, rather than after the fight
+            groups = self.fan_leftovers(driver, all_monsters=True)
+            try:
+                await self.clean_fan(driver, [name for group in groups.values() for name in group][:too_many])
+            except Exception as error:  # noqa: BLE001
+                log.error("Could not make room on the fan: %s", error)
         for number, (slug, clip, source) in enumerate(todo, 1):
             name = "Between-fights clip" if slug == "__idle__" else self.library.get(slug, {}).get("name", slug)
             await self.broadcast({"type": "notice", "message": f"Uploading {name} to the fan ({number}/{len(todo)})…"})
@@ -558,6 +567,87 @@ class EncounterStore:
                 await self.broadcast({"type": "fan", "fan": self.fan_status()})
         if todo:
             await self.broadcast({"type": "notice", "message": f"Fan clips ready ({len(todo)} uploaded)"})
+
+    # ---- keeping the fan from filling up (it can play 255 clips) ---------------
+    def fan_leftovers(self, driver: HoloDriver, all_monsters: bool = False) -> dict[str, list[str]]:
+        """Fan files that can go: {"duplicates": older copies of a creature's clip,
+        "deleted": creatures no longer in the library, "monsters": not used lately, or too many}.
+        Never the between-fights clip, or a creature's only copy while it's in the fight."""
+        options, clips = driver.options, driver.clip_map
+        in_fight = {c.slug for view in filter(None, (self, self.public)) for c in view.encounter.order}
+        found: dict[str, list[str]] = {"duplicates": [], "deleted": [], "monsters": []}
+        monsters = []
+        for slug in dict.fromkeys(info.get("slug", "") for info in clips.values()):
+            copies = driver.copies_of(slug)
+            if not copies:
+                continue
+            entry = CLIPS.entries.get(slug)
+            source = self.clip_source(entry.clip) if entry and entry.clip else None
+            keep = driver.fan_file_for(slug, source) if source else None
+            keep = keep if keep in copies else copies[0]
+            found["duplicates"] += [name for name in copies if name != keep]
+            if slug in in_fight or slug == "__idle__":
+                continue
+            if entry is None and self.library:
+                found["deleted"].append(keep)
+            elif slug.startswith("monster/"):
+                monsters.append(keep)
+        monsters.sort(key=lambda name: clips[name].get("used", 0))         # least recently shown first
+        days = float(options.get("monster_days", 30) or 0)
+        spare = len(driver.files) - len(found["duplicates"]) - len(found["deleted"]) - self.max_clips(driver)
+        for name in monsters:
+            used = clips[name].get("used")
+            if used is None:                           # from before this was recorded: count from now
+                used = clips[name]["used"] = round(time.time())
+            if all_monsters or len(found["monsters"]) < spare or (days > 0 and time.time() - used > days * 86400):
+                found["monsters"].append(name)
+        return found
+
+    @staticmethod
+    def max_clips(driver: HoloDriver) -> int:
+        return min(int(driver.options.get("max_clips", 200) or driver.MAX_CLIPS), driver.MAX_CLIPS)
+
+    async def clean_fan(self, driver: HoloDriver, names: list[str]) -> int:
+        """Delete these files from the fan, stopping at the first problem. Returns how many went.
+        Call with _sync_lock held, so that no upload moves the clips meanwhile."""
+        done = 0
+        for name in names:
+            label = driver.clip_map.get(name, {}).get("name", "unrecognized")
+            await driver.delete(name)
+            done += 1
+            log.info("Cleaned %s (%s) off the fan", label, name)
+        return done
+
+    async def tidy_fan(self) -> None:
+        """Once a minute: the automatic clean-up. Only between fights with the fan running."""
+        for driver in (d for d in self.drivers if hasattr(d, "upload")):
+            if not driver.options.get("clean_up", True) or self.asleep or self.active() is not None \
+                    or not driver.connected.is_set() or not driver.powered or driver.list_incomplete \
+                    or self._sync_lock.locked() or time.monotonic() < self.next_tidy or load_slots():
+                continue                               # slots.json counts positions: deleting would shift them
+            names = [name for group in self.fan_leftovers(driver).values() for name in group]
+            if names:
+                await self.run_clean_up(driver, names)
+
+    async def run_clean_up(self, driver: HoloDriver, names: list[str]) -> None:
+        async with self._sync_lock:
+            before = len(driver.files)
+            try:
+                if not driver.powered:                 # in standby: wake it for this
+                    await driver._power(True)
+                await self.clean_fan(driver, names)
+                message, error = f"Fan cleaned up: {before - len(driver.files)} clips removed, {len(driver.files)} left", False
+            except Exception as problem:  # noqa: BLE001
+                self.next_tidy = time.monotonic() + 6 * 3600        # don't keep trying
+                message, error = f"Fan clean-up stopped: {problem}", True
+                log.error(message)
+        await self.broadcast({"type": "notice", "message": message, "error": error})
+        await self.broadcast({"type": "fan_clips"})
+        async with self.lock:
+            self._shown_uid = "__cleaned__"            # positions have changed: show the current clip again
+            await self.commit()
+        if self._sync_again:                           # a sync was asked for meanwhile
+            self.start_fan_sync()
 
     async def delete_from_fan(self, slug: str) -> None:
         """A character was deleted: free the space of its copy on the fan. If the fan is away the
@@ -853,8 +943,9 @@ async def lifespan(_app: FastAPI):
     await store.commit()     # put the fan in the right state after a reboot mid-fight
     rescanner = asyncio.create_task(periodic_rescan()) if RESCAN_MINUTES > 0 else None
     sleeper = asyncio.create_task(sleep_when_unused()) if SLEEP_AFTER_HOURS > 0 else None
+    tidier = asyncio.create_task(tidy_regularly()) if any(hasattr(d, "upload") for d in store.drivers) else None
     yield
-    for task in filter(None, (rescanner, sleeper)):
+    for task in filter(None, (rescanner, sleeper, tidier)):
         task.cancel()
     for driver in store.drivers:
         await driver.close()
@@ -869,6 +960,15 @@ async def sleep_when_unused() -> None:
                 await store.sleep()
         except Exception as error:  # noqa: BLE001
             log.error("Going to sleep failed: %s", error)
+
+
+async def tidy_regularly() -> None:
+    while True:
+        await asyncio.sleep(TIDY_SECONDS)
+        try:
+            await store.tidy_fan()
+        except Exception as error:  # noqa: BLE001
+            log.error("Fan clean-up failed: %s", error)
 
 
 async def periodic_rescan() -> None:
@@ -1310,6 +1410,55 @@ async def fan_release(role: Role = Depends(dm_controls)):
             driver.release()
     await store.broadcast({"type": "fan", "fan": store.fan_status()})
     return {"drivers": store.fan_status()}
+
+
+def clip_fan() -> HoloDriver:
+    driver = next((d for d in store.drivers if hasattr(d, "upload")), None)
+    if driver is None:
+        raise HTTPException(404, "No fan that the tracker uploads clips to")
+    return driver
+
+
+@app.get("/api/fan/clips")
+async def fan_clips(role: Role = Depends(dm_controls)):
+    """How full the fan is, and what cleaning up would delete."""
+    driver = clip_fan()
+    label = lambda name: driver.clip_map.get(name, {}).get("name", name)
+    kinds = [driver.clip_map.get(name, {}).get("slug", "").split("/")[0] for name in driver.files]
+    groups = store.fan_leftovers(driver, all_monsters=True)
+    return {"connected": driver.connected.is_set(), "count": len(driver.files), "limit": driver.MAX_CLIPS,
+            "max_clips": store.max_clips(driver), "automatic": bool(driver.options.get("clean_up", True)) and not load_slots(),
+            "monster_days": driver.options.get("monster_days", 30),
+            "characters": kinds.count("character"), "monsters": kinds.count("monster"),
+            "duplicates": [label(n) for n in groups["duplicates"]], "deleted": [label(n) for n in groups["deleted"]],
+            "removable_monsters": [label(n) for n in groups["monsters"]],
+            "unrecognized": [n for n in driver.files if n not in driver.clip_map]}
+
+
+class CleanUpRequest(BaseModel):
+    monsters: bool = False       # every monster that isn't in the fight, not just unused ones
+    unrecognized: bool = False   # clips the tracker didn't upload (e.g. put there with the app)
+
+
+@app.post("/api/fan/cleanup")
+async def fan_cleanup(request: CleanUpRequest, role: Role = Depends(dm_controls)):
+    """Delete duplicates and leftovers from the fan now. Runs in the background; a notice says when it's done."""
+    driver = clip_fan()
+    if store.active() is not None:
+        raise HTTPException(409, "Clean up the fan after the fight")
+    if not driver.connected.is_set():
+        raise HTTPException(409, "The fan isn't connected")
+    if store.busy:
+        raise HTTPException(409, "Clips are being uploaded to the fan: try again in a minute")
+    if driver.list_incomplete:
+        raise HTTPException(409, "The fan's clip list looks incomplete: try again later")
+    groups = store.fan_leftovers(driver, all_monsters=request.monsters)
+    names = [name for group in groups.values() for name in group]
+    if request.unrecognized:
+        names += [name for name in driver.files if name not in driver.clip_map]
+    if names:
+        asyncio.create_task(store.run_clean_up(driver, names))
+    return {"deleting": len(names)}
 
 
 class FanFileRequest(BaseModel):

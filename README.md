@@ -438,6 +438,18 @@ fight uploads nothing; a newer render of the same file replaces the old clip on 
 removes a clip (names from `GET /api/fan/device`). Clips loaded with the app still work through
 `slots.json`.
 
+**Keeping the fan from filling up.** The fan can play 255 clips. Between fights, while it's running, the tracker
+deletes from it:
+- duplicates, and clips of creatures no longer in the library;
+- monsters it hasn't shown for `monster_days` (30);
+- above `max_clips` (200), the least recently shown monsters.
+
+Characters, the between-fights clip and anyone in the list stay. Only the fan's copy goes, so a monster is uploaded
+again the next time a fight needs it. The Upload tab shows how full the fan is, and **Clean up now** also removes every
+monster that isn't in the list. Clips put there with the Holoscope app are only removed if you press their own button.
+`clean_up: false` turns the automatic part off, and it's always off if you use `slots.json`, which counts positions on
+the fan. The fan deletes by position, so the tracker checks its list after each one and stops if anything is unexpected.
+
 **Between fights** (option `idle` of the `holoscope` driver in `config.yaml`; restart the service
 after changing it):
 
@@ -585,7 +597,8 @@ NetworkManager can interfere with this. If it does, set
 `/api/display {mode: monitor|fan}`, `/api/hdmi/rotation {degrees: 0|90|180|270}`, `PUT /api/upload?kind=&filename=&name=&tags=&campaign=` (body = the file),
 `/api/dm/login {passcode, create}`, `/api/dm/logout`, `/api/dm/private {on}`, `/api/campaign {slug, campaign}` (move a character; `""` = no campaign),
 `/api/character/delete {slug}` (header `X-Upload-Password` if one is set),
-`/api/fan/test {slug? | slot?}`, `/api/fan/resync {slot}`, `/api/fan/release`, `/api/fan/claim`, `GET /api/fan/device`;
+`/api/fan/test {slug? | slot?}`, `/api/fan/resync {slot}`, `/api/fan/release`, `/api/fan/claim`, `GET /api/fan/device`,
+`GET /api/fan/clips`, `/api/fan/cleanup {monsters, unrecognized}`;
 `GET /api/state`, `/api/library`, `/api/fan/status`; WebSocket `/ws`.
 A creature's slug is `monster/<file name without .mp4>`, or `character/<campaign>/<name>`.
 
