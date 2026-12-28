@@ -526,6 +526,7 @@ class HoloscopeDriver(HoloDriver):
         self.powered: bool | None = None      # status flag 0x40
         self.last_power = float("-inf")       # when we last switched it
         self.deleting: str | None = None      # file being deleted: it's meant to go from the list
+        self.upload_progress = 0.0            # 0-1, of the clip being sent
         self.uploading: str | None = None     # creature being uploaded (blocks other commands)
         self.upload_ready = asyncio.Event()   # fan's 5A 0E 0E F5
         self.files_changed = asyncio.Event()
@@ -845,7 +846,7 @@ class HoloscopeDriver(HoloDriver):
         """Send one converted clip (holoscope_format.encode_clip) to the fan. Returns its file name."""
         await self._wait_connected(10)
         if len(self.files) >= self.MAX_CLIPS:
-            raise RuntimeError(f"the fan is full ({self.MAX_CLIPS} clips): clean it up on the Upload tab")
+            raise RuntimeError(f"the fan is full ({self.MAX_CLIPS} clips): clean it up on the Fan tab")
         old = self.fan_file_for(slug)
         name = self._new_name()
         file_name = f"{name}.mp4".encode()
@@ -870,6 +871,7 @@ class HoloscopeDriver(HoloDriver):
                         raise RuntimeError("fan disconnected during the upload")
                     self.writer.write(view[offset:offset + 65536])
                     await self.writer.drain()
+                    self.upload_progress = min(1.0, (offset + 65536) / max(len(payload), 1))
                 for _ in range(120):                 # "done", until the new file is listed
                     self.files_changed.clear()
                     await self._send(self.UPLOAD_DONE)
@@ -884,6 +886,7 @@ class HoloscopeDriver(HoloDriver):
                 seconds = time.monotonic() - started
             finally:
                 self.uploading = None
+                self.upload_progress = 0.0
                 self._lock_owner = None
         self.clip_map[name] = {"slug": slug, "name": label, **source,
                                "uploaded": round(time.time()), "used": round(time.time())}

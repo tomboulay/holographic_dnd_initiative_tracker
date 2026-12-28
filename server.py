@@ -356,6 +356,11 @@ class EncounterStore:
         self.lock = asyncio.Lock()
         self.asleep = False                           # nobody has used the tracker for sleep_after_hours
         self.last_activity = time.monotonic()
+        self.fan_wants_fight = False                  # upload the list's creatures too, not just the queue
+        self.fan_queue: list[str] = []                # creatures to put on the fan before the session (Fan tab)
+        self.fan_sending: str | None = None           # slug being converted or sent now
+        self.fan_errors: dict[str, str] = {}          # slug -> why it couldn't be sent
+        self.fan_seconds: list[float] = []            # how long the last few took, for the estimate
         self.next_tidy = time.monotonic() + 60         # let the fan connect and settle first
         self.last_turn: tuple[str | None, float] = (None, float("-inf"))   # who pressed Next/Prev last, and when
 
@@ -444,6 +449,7 @@ class EncounterStore:
                 "display_mode": self.display_mode,
                 "hdmi_rotation": self.hdmi_rotation,
                 "has_fan": self.has_fan,
+                "fan_clips": any(hasattr(d, "upload") for d in self.drivers),      # show the Fan tab
                 "hdmi_shows": self.hdmi_shows,
                 "asleep": self.asleep,
                 "clips": self.clip_status()}
@@ -463,8 +469,10 @@ class EncounterStore:
                 "library": {**CLIPS.status, **CLIPS.cache_summary()}}
 
     # ---- uploading clips to the fan (holoscope) ------------------------------
-    def start_fan_sync(self) -> None:
-        """Upload the fight's creatures that aren't on the fan yet (in the background)."""
+    def start_fan_sync(self, fight: bool = True) -> None:
+        """Upload the fight's creatures that aren't on the fan yet (in the background), then the queue
+        from the Fan tab. fight=False: a fight that hasn't started isn't uploaded."""
+        self.fan_wants_fight = self.active() is not None or fight or (self.fan_wants_fight and self.busy)
         if any(hasattr(d, "upload") for d in self.drivers):
             asyncio.create_task(self.sync_fan())
 
@@ -522,33 +530,25 @@ class EncounterStore:
             await self.broadcast({"type": "notice", "error": True,
                                   "message": f"Can't convert clips for the fan: {error} (pip install numpy pillow)"})
             return
-        order = self.encounter.order
-        start = self.encounter.active_index or 0
-        slugs = list(dict.fromkeys(order[(start + i) % len(order)].slug for i in range(len(order))))
-        if self.idle_clip_missing(driver):
-            slugs.insert(0, "__idle__")
-        todo = []
-        for slug in slugs:
-            entry = CLIPS.entries.get(slug)
-            clip = entry.clip if entry else None
-            if clip is None:
-                continue
-            source = self.clip_source(clip)
-            if driver.fan_file_for(slug, source) is None:
-                todo.append((slug, clip, source))
         options = driver.options
-        too_many = len(driver.files) + len(todo) - driver.MAX_CLIPS
-        if too_many > 0 and not load_slots():          # make room now, rather than after the fight
-            groups = self.fan_leftovers(driver, all_monsters=True)
-            try:
-                await self.clean_fan(driver, [name for group in groups.values() for name in group][:too_many])
-            except Exception as error:  # noqa: BLE001
-                log.error("Could not make room on the fan: %s", error)
-        for number, (slug, clip, source) in enumerate(todo, 1):
+        done, tried = 0, set()
+        # Worked out again after every clip, so a fight that starts meanwhile goes first.
+        while todo := self.fan_todo(driver, tried):
+            slug, clip, source = todo[0]
+            tried.add(slug)
+            queued = slug in self.fan_queue
+            if len(driver.files) >= driver.MAX_CLIPS and not load_slots():
+                await self.make_room(driver)
             name = "Between-fights clip" if slug == "__idle__" else self.library.get(slug, {}).get("name", slug)
-            await self.broadcast({"type": "notice", "message": f"Uploading {name} to the fan ({number}/{len(todo)})…"})
+            await self.broadcast({"type": "notice", "message":
+                                  f"Uploading {name} to the fan ({done + 1}/{done + len(todo)})…"})
+            self.fan_sending = slug
+            await self.broadcast({"type": "fan_clips"})
+            started = time.monotonic()
             try:
-                local = await CLIPS.ensure_local(clip.path)
+                if self._fan_task is not None and not self._fan_task.done():
+                    await asyncio.wait({self._fan_task}, timeout=10)     # show the right clip first: it can't change
+                local = await CLIPS.ensure_local(clip.path)              # while the fan is receiving one
                 payload = await asyncio.to_thread(
                     holoscope_format.encode_clip, local,
                     float(options.get("fps", holoscope_format.DEFAULT_FPS)), bool(options.get("mirror", False)))
@@ -557,16 +557,87 @@ class EncounterStore:
                 log.error("Upload of %s failed: %s", name, error)
                 await self.broadcast({"type": "notice", "error": True, "message": f"{name}: upload failed: {error}"})
                 if not driver.connected.is_set():
-                    return
+                    return                             # the queue waits for the fan to come back
+                if queued:
+                    self.fan_errors[slug] = str(error)
+                    self.unqueue(slug)
                 continue
+            finally:
+                self.fan_sending = None
+            done += 1
+            self.fan_seconds = [*self.fan_seconds, time.monotonic() - started][-5:]
+            self.unqueue(slug)
+            await self.broadcast({"type": "fan_clips"})
             active = self.active()
             if (active.slug if active else "__idle__") == slug:  # its turn is now (or no fight): show it
                 self._shown_uid = "__uploaded__"
                 await self.commit()
             else:
                 await self.broadcast({"type": "fan", "fan": self.fan_status()})
-        if todo:
-            await self.broadcast({"type": "notice", "message": f"Fan clips ready ({len(todo)} uploaded)"})
+        if tried:
+            await self.broadcast({"type": "fan_clips"})
+        if done:
+            await self.broadcast({"type": "notice", "message": f"Fan clips ready ({done} uploaded)"})
+
+    def fan_todo(self, driver: HoloDriver, skip: set[str]) -> list[tuple[str, Any, dict[str, Any]]]:
+        """[(slug, clip, source)] to put on the fan, in order: the between-fights clip, a running fight from
+        the current turn on, then what was queued on the Fan tab. The queue waits during a fight: the fan
+        can't change clips while it's receiving one."""
+        order = self.encounter.order
+        start = self.encounter.active_index or 0
+        slugs = [order[(start + i) % len(order)].slug for i in range(len(order))] if self.fan_wants_fight else []
+        if self.idle_clip_missing(driver):
+            slugs.insert(0, "__idle__")
+        if self.active() is None:
+            slugs += self.fan_queue
+        todo = []
+        for slug in dict.fromkeys(slugs):
+            entry = CLIPS.entries.get(slug)
+            clip = entry.clip if entry else None
+            if clip is None:
+                self.unqueue(slug)                     # deleted meanwhile
+                continue
+            source = self.clip_source(clip)
+            if driver.fan_file_for(slug, source) is not None:
+                self.unqueue(slug)
+            elif slug not in skip:
+                todo.append((slug, clip, source))
+        return todo
+
+    def unqueue(self, slug: str) -> None:
+        self.fan_queue = [queued for queued in self.fan_queue if queued != slug]
+
+    async def make_room(self, driver: HoloDriver) -> None:
+        """The fan is at its limit: delete one clip that can go, least useful first."""
+        groups = self.fan_leftovers(driver, all_monsters=True)
+        try:
+            await self.clean_fan(driver, [name for group in groups.values() for name in group][:1])
+        except Exception as error:  # noqa: BLE001
+            log.error("Could not make room on the fan: %s", error)
+
+    def queue_for_fan(self, driver: HoloDriver, slugs: list[str]) -> dict[str, int]:
+        """Fan tab: send these to the fan before the session. Those already there are kept for longer."""
+        wanted = []
+        ready = 0
+        for slug in dict.fromkeys(slugs):
+            entry = CLIPS.entries[slug]
+            name = driver.fan_file_for(slug, self.clip_source(entry.clip))
+            if name is not None and name in driver.files:
+                driver.clip_map[name]["used"] = round(time.time())       # so cleaning up doesn't take it
+                ready += 1
+            elif slug not in self.fan_queue and slug != self.fan_sending:
+                wanted.append(slug)
+        # What can't be cleaned away, plus the queue, has to fit under max_clips.
+        going = {n for group in self.fan_leftovers(driver, all_monsters=True).values() for n in group}
+        going -= {n for slug in slugs for n in driver.copies_of(slug)}
+        room = self.max_clips(driver) - (len(driver.files) - len(going)) - len(self.fan_queue)
+        if len(wanted) > room:
+            raise HTTPException(409, f"Too many for the fan: there's room for {max(room, 0)} more")
+        for slug in wanted:
+            self.fan_errors.pop(slug, None)
+        self.fan_queue += wanted
+        driver._save_map()
+        return {"queued": len(wanted), "ready": ready}
 
     # ---- keeping the fan from filling up (it can play 255 clips) ---------------
     def fan_leftovers(self, driver: HoloDriver, all_monsters: bool = False) -> dict[str, list[str]]:
@@ -575,6 +646,7 @@ class EncounterStore:
         Never the between-fights clip, or a creature's only copy while it's in the fight."""
         options, clips = driver.options, driver.clip_map
         in_fight = {c.slug for view in filter(None, (self, self.public)) for c in view.encounter.order}
+        in_fight.update(self.fan_queue)
         found: dict[str, list[str]] = {"duplicates": [], "deleted": [], "monsters": []}
         monsters = []
         for slug in dict.fromkeys(info.get("slug", "") for info in clips.values()):
@@ -621,6 +693,9 @@ class EncounterStore:
     async def tidy_fan(self) -> None:
         """Once a minute: the automatic clean-up. Only between fights with the fan running."""
         for driver in (d for d in self.drivers if hasattr(d, "upload")):
+            if self.fan_queue and self.active() is None and driver.connected.is_set() and not self.busy:
+                self.start_fan_sync(fight=False)       # the fan was away; carry on
+                continue
             if not driver.options.get("clean_up", True) or self.asleep or self.active() is not None \
                     or not driver.connected.is_set() or not driver.powered or driver.list_incomplete \
                     or self._sync_lock.locked() or time.monotonic() < self.next_tidy or load_slots():
@@ -647,7 +722,7 @@ class EncounterStore:
             self._shown_uid = "__cleaned__"            # positions have changed: show the current clip again
             await self.commit()
         if self._sync_again:                           # a sync was asked for meanwhile
-            self.start_fan_sync()
+            self.start_fan_sync(fight=self.fan_wants_fight)
 
     async def delete_from_fan(self, slug: str) -> None:
         """A character was deleted: free the space of its copy on the fan. If the fan is away the
@@ -663,7 +738,7 @@ class EncounterStore:
                 except Exception as error:  # noqa: BLE001
                     log.warning("Could not delete %s from the fan: %s", slug, error)
         if self._sync_again:                           # a sync was asked for meanwhile
-            self.start_fan_sync()
+            self.start_fan_sync(fight=self.fan_wants_fight)
 
     def fan_status(self) -> list[dict[str, Any]]:
         return [{"driver": d.name, **d.status} for d in self.drivers]
@@ -718,6 +793,8 @@ class EncounterStore:
             self._shown_uid = uid
             previous, self._fan_task = self._fan_task, None
             self._fan_task = asyncio.create_task(self._update_fan(active, previous))
+            if active is None and self.fan_queue:      # the fight is over: go on with the queue
+                self.start_fan_sync(fight=False)
 
     # ---- cloud prefetch ---------------------------------------------------
     # ---- sleep ---------------------------------------------------------------
@@ -1432,12 +1509,71 @@ async def fan_clips(role: Role = Depends(dm_controls)):
             "characters": kinds.count("character"), "monsters": kinds.count("monster"),
             "duplicates": [label(n) for n in groups["duplicates"]], "deleted": [label(n) for n in groups["deleted"]],
             "removable_monsters": [label(n) for n in groups["monsters"]],
-            "unrecognized": [n for n in driver.files if n not in driver.clip_map]}
+            "unrecognized": [n for n in driver.files if n not in driver.clip_map],
+            "clips": [fan_clip(driver, name, position, groups) for position, name in enumerate(driver.files)],
+            "queue": store.fan_queue, "sending": store.fan_sending, "progress": round(driver.upload_progress, 2),
+            "errors": store.fan_errors, "paused": bool(store.fan_queue) and store.active() is not None,
+            "seconds_each": round(sum(store.fan_seconds) / len(store.fan_seconds)) if store.fan_seconds else 40}
+
+
+def fan_clip(driver: HoloDriver, file: str, position: int, groups: dict[str, list[str]]) -> dict[str, Any]:
+    """One clip on the fan, for the Fan tab. state: ready | old (a newer version is in the library) |
+    duplicate | deleted (no longer in the library) | unrecognized."""
+    info = driver.clip_map.get(file)
+    playing = bool(driver.powered and driver.playing and driver.clip == position)
+    if info is None:
+        return {"file": file, "slug": None, "name": file, "state": "unrecognized", "used": None, "playing": playing}
+    slug = info.get("slug", "")
+    entry = CLIPS.entries.get(slug)
+    state = "ready"
+    if file in groups["duplicates"]:
+        state = "duplicate"
+    elif entry is None or entry.clip is None:
+        state = "deleted"
+    elif any(info.get(key) != value for key, value in store.clip_source(entry.clip).items()):
+        state = "old"
+    return {"file": file, "slug": slug, "name": info.get("name", file), "state": state, "used": info.get("used"),
+            "playing": playing}
+
+
+class PrepareRequest(BaseModel):
+    slugs: list[str] = Field(max_length=255)
+
+
+@app.post("/api/fan/prepare")
+async def fan_prepare(request: PrepareRequest, role: Role = Depends(dm_controls)):
+    """Put these creatures' clips on the fan now, so nobody waits for them in the fight. Uploads run one
+    after another in the background, and wait while a fight is running."""
+    driver = clip_fan()
+    for slug in request.slugs:
+        entry = CLIPS.entries.get(slug)
+        if slug == "__idle__" or entry is None or entry.clip is None:
+            raise HTTPException(404, f"Unknown creature '{slug}'")
+    result = store.queue_for_fan(driver, request.slugs)
+    if result["queued"] and driver.connected.is_set():
+        store.start_fan_sync(fight=False)
+    await store.broadcast({"type": "fan_clips"})
+    return {**result, "connected": driver.connected.is_set(), "paused": store.active() is not None}
+
+
+class CancelRequest(BaseModel):
+    slug: str | None = None      # None = the whole queue
+
+
+@app.post("/api/fan/prepare/cancel")
+async def fan_prepare_cancel(request: CancelRequest, role: Role = Depends(dm_controls)):
+    """Take a creature (or everything) out of the queue. The clip being sent now still finishes."""
+    for slug in [request.slug] if request.slug else [*store.fan_queue, *store.fan_errors]:
+        store.unqueue(slug)
+        store.fan_errors.pop(slug, None)
+    await store.broadcast({"type": "fan_clips"})
+    return {"queue": store.fan_queue}
 
 
 class CleanUpRequest(BaseModel):
     monsters: bool = False       # every monster that isn't in the fight, not just unused ones
     unrecognized: bool = False   # clips the tracker didn't upload (e.g. put there with the app)
+    files: list[str] | None = None      # just these files instead (names from GET /api/fan/clips)
 
 
 @app.post("/api/fan/cleanup")
@@ -1456,6 +1592,8 @@ async def fan_cleanup(request: CleanUpRequest, role: Role = Depends(dm_controls)
     names = [name for group in groups.values() for name in group]
     if request.unrecognized:
         names += [name for name in driver.files if name not in driver.clip_map]
+    if request.files is not None:
+        names = [name for name in dict.fromkeys(request.files) if name in driver.files]
     if names:
         asyncio.create_task(store.run_clean_up(driver, names))
     return {"deleting": len(names)}

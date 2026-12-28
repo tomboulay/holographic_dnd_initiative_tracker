@@ -189,6 +189,8 @@
   body.tab-upload .fight-only { display: none !important; }
   body:not(.tab-upload) #upload-view { display: none; }
   body.tab-upload #main { display: none; }
+  body.tab-fan .fight-only, body.tab-fan #main { display: none !important; }
+  body:not(.tab-fan) #fan-view { display: none; }
 
   /* ---------- "DM only" ---------- */
   .dm-btn.on { background: #3a2b55; border-color: #8d6fd1; color: #e6dbff; }
@@ -203,6 +205,7 @@
   .dm-tag { display: inline-block; margin-top: 2px; font-size: 9.5px; font-weight: 700; letter-spacing: .4px; padding: 0 6px; border-radius: 999px; white-space: nowrap;
             color: #cbb6ff; border: 1px solid rgba(141,111,209,.6); }
   body.locked #prev, body.locked #next, body.locked #sort, body.locked #clear, body.locked #rotate,
+  body.locked #tab-fan, #tab-fan[hidden] { display: none; }
   body.locked #display-seg, body.locked #display-label, body.locked .row .kill, body.locked .row .x,
   body.locked #panel-initiative .foot, body.locked header .hint, body.locked .card.monster .add { display: none !important; }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
@@ -250,6 +253,29 @@
   .cov th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
   .note { font-size: 12px; color: var(--muted); line-height: 1.5; }
   .note code { color: var(--text); }
+
+  /* ---------- fan view ---------- */
+  #fan-view { flex: 1; display: grid; grid-template-columns: minmax(380px, 1.5fr) minmax(320px, 1fr); gap: 14px; padding: 14px; min-height: 0; }
+  #fan-view .panel { overflow: hidden; }
+  .fan-list { display: flex; flex-direction: column; gap: 6px; }
+  .fc { display: grid; grid-template-columns: 44px 1fr auto; gap: 10px; align-items: center; background: var(--panel-2);
+        border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: 8px; padding: 6px 10px 6px 6px; }
+  .fc.character { border-left-color: var(--pc); } .fc.monster { border-left-color: var(--monster); }
+  .fc.playing { border-color: var(--active); }
+  .fc .pic { width: 44px; height: 44px; border-radius: 6px; background: #000; display: grid; place-items: center; overflow: hidden;
+             position: relative; color: var(--muted); font: 600 16px var(--serif); }
+  .fc .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .fc b { display: block; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fc > div:nth-child(2) { min-width: 0; }
+  .fc small { color: var(--muted); font-size: 12px; } .fc small.warn { color: #ffb35c; } .fc small.err { color: var(--monster); }
+  .fc small.ok { color: var(--pc); }
+  .fc .bar { height: 4px; background: var(--bg); border-radius: 2px; overflow: hidden; margin-top: 4px; }
+  .fc .bar i { display: block; height: 100%; background: var(--active); transition: width .5s; }
+  .fc button { white-space: nowrap; }
+  #fan-view h3 { margin: 6px 0 0; font: 600 14px var(--sans); }
+  #prep-search { width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
+                 color: var(--text); font: inherit; }
+  @media (max-width: 1000px) { #fan-view { grid-template-columns: 1fr; overflow-y: auto; } #fan-view .panel { overflow: visible; } }
   @media (max-width: 1000px) { #upload-view { grid-template-columns: 1fr; } .qi .fields { grid-template-columns: 1fr 1fr; } }
 </style>
 </head>
@@ -259,6 +285,7 @@
   <div class="tabs" role="tablist">
     <button id="tab-fight" class="on" role="tab">Initiative</button>
     <button id="tab-upload" role="tab">Upload</button>
+    <button id="tab-fan" role="tab" hidden>Fan</button>
   </div>
   <span class="round fight-only" id="round">Not started</span>
   <span class="spacer"></span>
@@ -341,6 +368,7 @@
       <div class="up-row">
         <button class="btn primary" id="up-start" disabled>Upload</button>
         <button class="btn" id="up-clear">Clear finished</button>
+        <label class="hint" id="up-tofan-wrap" hidden><input type="checkbox" id="up-tofan"> Also put them on the fan</label>
         <span class="hint" id="up-status"></span>
       </div>
     </div>
@@ -349,11 +377,6 @@
     <div class="panel-head"><h2>Library</h2><span class="count" id="lib-storage"></span></div>
     <div class="up-body">
       <table class="cov" id="coverage"></table>
-      <div id="fan-clips" hidden>
-        <p class="note" id="fan-clips-text"></p>
-        <div class="up-row"><button class="btn" id="fan-clean">Clean up now</button>
-          <button class="btn" id="fan-unknown" hidden></button></div>
-      </div>
       <p class="note">
         Each creature has one <b>square</b> clip (e.g. 1024×1024). The fan converts it itself, and the
         monitor shows it as it is. A file with the same name <b>replaces</b> the old one.
@@ -371,6 +394,29 @@
         <b>Goblin</b>. You can edit the name before uploading.
       </p>
       <p class="note" id="up-where"></p>
+    </div>
+  </section>
+</div>
+<div id="fan-view">
+  <section class="panel">
+    <div class="panel-head"><h2>On the fan</h2><span class="count" id="fan-count"></span></div>
+    <div class="up-body">
+      <p class="note" id="fan-clips-text"></p>
+      <div class="up-row"><button class="btn" id="fan-clean">Clean up now</button>
+        <button class="btn" id="fan-unknown" hidden></button></div>
+      <div class="fan-list" id="fan-list"></div>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>Get ready for the session</h2></div>
+    <div class="up-body">
+      <p class="note">Put clips on the fan now, so nobody waits for them in the fight. You can leave this page while they upload.</p>
+      <div class="up-row"><button class="btn primary" id="prep-list">Send everyone in the list</button></div>
+      <input id="prep-search" placeholder="Search characters and monsters to send…" autocomplete="off" spellcheck="false">
+      <div class="fan-list" id="prep-results"></div>
+      <div class="up-row" id="prep-head" hidden><h3 id="prep-title"></h3><span class="spacer"></span>
+        <button class="btn" id="prep-cancel">Cancel all</button></div>
+      <div class="fan-list" id="prep-queue"></div>
     </div>
   </section>
 </div>
@@ -1202,12 +1248,12 @@ document.addEventListener("keydown", event => {
   if (event.target.matches("input, textarea") || $("#dm-dialog").open) return;
   if (event.key === "/") {
     event.preventDefault();
-    if (document.body.classList.contains("tab-upload")) showTab("fight");
+    if (currentTab !== "fight") showTab("fight");
     const box = $("#panel-monster .search") || $(".search");
     box?.focus(); box?.select();
     return;
   }
-  if (view || document.body.classList.contains("tab-upload")) return;
+  if (view || currentTab !== "fight") return;
   if (event.key === " " || event.key === "ArrowRight" || event.key === "n") {
     event.preventDefault();
     if (state.encounter.order.length) nextTurn();
@@ -1232,6 +1278,7 @@ function connect() {
       const modeChanged = message.display_mode !== state.display_mode || message.hdmi_shows !== state.hdmi_shows;
       state = message;
       renderAsleep();
+      renderFanAccess();
       renderFan(message.fan);
       renderDisplaySwitch();
       renderRotation();
@@ -1242,12 +1289,22 @@ function connect() {
     } else if (message.type === "fan") {
       renderFan(message.fan);
     } else if (message.type === "fan_clips") {
-      if (document.body.classList.contains("tab-upload")) loadFanClips();
+      loadFanClips();
     } else if (message.type === "library_changed") {
       loadLibrary().then(renderCoverage);
     }
   };
   socket.onclose = () => { $("#conn")?.classList.remove("ok"); setTimeout(connect, switchingRole ? 0 : 1500); switchingRole = false; };
+}
+
+/** The Fan tab: only with a fan the tracker uploads to, and not for players during "DM only". */
+function renderFanAccess() {
+  if (view) return;
+  const allowed = !!state.fan_clips && !locked();
+  $("#tab-fan").hidden = !allowed;
+  $("#up-tofan-wrap").hidden = !allowed;
+  if (currentTab !== "fan") return;
+  if (allowed) loadFanClips(); else showTab("fight");
 }
 
 /** Header light: green if every driver's last command worked, red if any failed. */
@@ -1268,16 +1325,20 @@ function renderFan(drivers) {
 /* ======================================================================
    Tabs + Display switch
    ====================================================================== */
+let currentTab = "fight";
 function showTab(tab) {
-  const upload = tab === "upload";
-  document.body.classList.toggle("tab-upload", upload);
-  $("#tab-fight").classList.toggle("on", !upload);
-  $("#tab-upload").classList.toggle("on", upload);
-  if (upload) { renderCoverage(); loadUploadSettings(); loadFanClips(); }
-  history.replaceState(null, "", upload ? "#upload" : location.pathname + location.search);
+  currentTab = tab;
+  for (const name of ["fight", "upload", "fan"]) {
+    document.body.classList.toggle(`tab-${name}`, tab === name);
+    $(`#tab-${name}`).classList.toggle("on", tab === name);
+  }
+  if (tab === "upload") { renderCoverage(); loadUploadSettings(); }
+  if (tab === "fan") loadFanClips();
+  history.replaceState(null, "", tab === "fight" ? location.pathname + location.search : `#${tab}`);
 }
 $("#tab-fight")?.addEventListener("click", () => showTab("fight"));
 $("#tab-upload")?.addEventListener("click", () => showTab("upload"));
+$("#tab-fan")?.addEventListener("click", () => showTab("fan"));
 
 /* ↻ Screen: each click turns the HDMI page another 90° clockwise (0 → 90 → 180 → 270 → 0). */
 function renderRotation() {
@@ -1524,6 +1585,7 @@ function uploadOne(item) {
         item.checks = checks;
         item.warnings = body.warnings || [];
         item.name = body.name;
+        item.slug = body.slug;
       } else {
         item.status = "error";
         item.progress = 0;
@@ -1549,6 +1611,8 @@ $("#up-start")?.addEventListener("click", async () => {
   renderQueue();
   const done = todo.filter(i => i.status === "done").length;
   const failed = todo.length - done;
+  const sent = todo.filter(i => i.status === "done" && i.slug).map(i => i.slug);
+  if (sent.length && $("#up-tofan").checked && !$("#up-tofan-wrap").hidden) setTimeout(() => sendToFan(sent), 1500);
   $("#up-status").textContent = failed ? `${done} uploaded, ${failed} failed` : `${done} uploaded`;
   toast(failed ? `${failed} upload${failed === 1 ? "" : "s"} failed` : `${done} clip${done === 1 ? "" : "s"} added to the library`, failed > 0);
 });
@@ -1566,28 +1630,139 @@ addEventListener("drop", e => {
 });
 
 /** How many creatures are in the library. */
-/* What's on the fan (it can play 255 clips), and cleaning it up. */
+/* ======================================================================
+   Fan tab: the clips on the fan, and sending more before the session
+   ====================================================================== */
 let fanClips = null;
+const onFanTab = () => document.body.classList.contains("tab-fan");
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const FAN_STATES = {
+  old: ["warn", "older version: sent again when it's needed"], duplicate: ["warn", "duplicate"],
+  deleted: ["warn", "no longer in the library"], unrecognized: ["warn", "not from this tracker"] };
+
 async function loadFanClips() {
-  const box = $("#fan-clips");
-  if (!box) return;
+  if (!onFanTab()) return;
   const response = await fetch("/api/fan/clips").catch(() => null);
-  fanClips = response?.ok ? await response.json() : null;       // no such fan, or players during DM only
-  box.hidden = !fanClips;
-  if (!fanClips) return;
-  const f = fanClips, extra = f.duplicates.length + f.deleted.length;
-  $("#fan-clips-text").innerHTML = !f.connected ? "<b>Fan clips:</b> the fan isn't connected." :
-    `<b>Fan clips: ${f.count} of ${f.limit}</b> · ${plural(f.characters, "character")}, ${plural(f.monsters, "monster")}` +
+  fanClips = response?.ok ? await response.json() : null;
+  renderFanTab();
+}
+// The upload's progress, while the tab is open. (Everything else arrives over the live connection.)
+setInterval(() => { if (onFanTab() && !document.hidden && fanClips?.sending) loadFanClips(); }, 2000);
+
+function ago(seconds) {
+  const days = Math.floor((Date.now() / 1000 - seconds) / 86400);
+  return days < 1 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+}
+/** One line: picture, name, what's up with it, and a button. */
+function fanRow({ slug, name, kind, playing, note, cls = "", button = "", progress = null }) {
+  const creature = library[slug];
+  const where = [creature?.campaign, ...(creature?.where || []).slice(-1)].filter(Boolean).join(" · ");
+  return `<div class="fc ${kind || creature?.kind || ""} ${playing ? "playing" : ""}" title="${escapeHtml([name, where].filter(Boolean).join(" · "))}">
+    <div class="pic">${escapeHtml(name[0] || "?")}${creature ? `<img loading="lazy" src="${creature.thumb_url}" alt="" onerror="this.remove()">` : ""}</div>
+    <div><b>${escapeHtml(name)}</b><small class="${cls}">${escapeHtml(note)}</small>
+      ${progress === null ? "" : `<div class="bar"><i style="width:${progress}%"></i></div>`}</div>
+    ${button}</div>`;
+}
+
+function renderFanTab() {
+  const f = fanClips;
+  if (!f) {
+    $("#fan-count").textContent = "";
+    $("#fan-clips-text").textContent = "Can't read the fan's clips right now.";
+    for (const id of ["#fan-list", "#prep-queue"]) $(id).innerHTML = "";
+    return;
+  }
+  const extra = f.duplicates.length + f.deleted.length, fight = state.encounter.active_index !== null;
+  $("#fan-count").textContent = f.connected ? `${f.count} of ${f.limit}` : "";
+  $("#fan-clips-text").innerHTML = !f.connected ? "The fan isn't connected. Is it on, and the Holoscope app closed?" :
+    `${plural(f.characters, "character")}, ${plural(f.monsters, "monster")}` +
     (extra ? `, including ${plural(extra, "duplicate or leftover")}` : "") +
     (f.unrecognized.length ? `, ${f.unrecognized.length} not from this tracker` : "") + ". " +
     (f.automatic ? `Between fights the tracker removes duplicates${f.monster_days > 0 ? `, monsters not used for ${f.monster_days} days` : ""}
-       and, above ${f.max_clips} clips, the least recently used monsters. They're uploaded again when needed.` : "");
-  const clean = $("#fan-clean"), unknown = $("#fan-unknown");
-  clean.disabled = !f.connected || !(extra + f.removable_monsters.length);
+       and, above ${f.max_clips} clips, the least recently used monsters.` : "");
+  const cleaning = f.connected && !fight && !f.sending;
+  $("#fan-clean").disabled = !cleaning || !(extra + f.removable_monsters.length);
+  $("#fan-clean").title = fight ? "After the fight" : f.sending ? "After the upload" : "";
+  const unknown = $("#fan-unknown");
   unknown.hidden = !f.connected || !f.unrecognized.length;
+  unknown.disabled = !cleaning;
   unknown.textContent = `Remove ${f.unrecognized.length} not from this tracker`;
+
+  const rank = c => c.slug === "__idle__" ? 2 : c.slug?.startsWith("character/") ? 0 : c.slug ? 1 : 3;
+  const clips = f.connected ? [...f.clips].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)) : [];
+  $("#fan-list").innerHTML = clips.map(c => {
+    const [cls, text] = FAN_STATES[c.state] || ["", c.used ? `last shown or sent ${ago(c.used)}` : ""];
+    return fanRow({ ...c, kind: c.slug?.split("/")[0], cls: c.playing ? "ok" : cls, note: c.playing ? "playing now" : text,
+      button: c.slug === "__idle__" && c.state === "ready" ? "" :
+        `<button class="btn" data-remove="${escapeHtml(c.file)}" ${cleaning ? "" : "disabled"}>Remove</button>` });
+  }).join("");
+  renderPrepQueue();
+  renderPrepResults();
 }
+
+function renderPrepQueue() {
+  const f = fanClips;
+  const waiting = f.queue.filter(slug => slug !== f.sending);
+  const errors = Object.entries(f.errors);
+  const sending = f.sending && f.sending !== "__idle__" ? [f.sending] : [];
+  const nameOf = slug => library[slug]?.name || slug;
+  const left = waiting.length + sending.length;
+  $("#prep-head").hidden = !(left || errors.length);
+  const minutes = Math.max(1, Math.round(left * f.seconds_each / 60));
+  $("#prep-title").textContent = !left ? "Not sent" : f.paused ? `${plural(waiting.length, "clip")} waiting until the fight is over`
+    : !f.connected ? `${plural(left, "clip")} waiting for the fan` : `${plural(left, "clip")} to go, about ${plural(minutes, "minute")}`;
+  const percent = Math.round(f.progress * 100);
+  $("#prep-queue").innerHTML =
+    sending.map(slug => fanRow({ slug, name: nameOf(slug), note: percent ? `sending… ${percent}%` : "converting…", progress: percent })).join("") +
+    waiting.map(slug => fanRow({ slug, name: nameOf(slug), note: "waiting",
+      button: `<button class="btn" data-unqueue="${escapeHtml(slug)}">Cancel</button>` })).join("") +
+    errors.map(([slug, why]) => fanRow({ slug, name: nameOf(slug), note: why, cls: "err",
+      button: `<button class="btn" data-send="${escapeHtml(slug)}">Try again</button>` })).join("");
+}
+
+function renderPrepResults() {
+  const box = $("#prep-results");
+  if (!fanClips) return;
+  const inList = new Set(state.encounter.order.map(c => c.slug)), have = readyOnFan(), coming = onTheWay();
+  const absent = [...inList].filter(slug => !have.has(slug));
+  const missing = absent.filter(slug => !coming.has(slug)).length;
+  const all = $("#prep-list");
+  all.disabled = !missing;
+  all.textContent = !inList.size ? "The initiative list is empty" : !absent.length ? "Everyone in the list is on the fan"
+    : !missing ? "Everyone in the list is on the way"
+    : `Send everyone in the list (${missing})`;
+  const query = $("#prep-search").value.trim();
+  if (!query) { box.innerHTML = ""; return; }
+  const found = ["character", "monster"].flatMap(kind => search(kind, query).results.slice(0, kind === "character" ? 5 : 12));
+  box.innerHTML = found.map(c => fanRow({ slug: c.slug, name: c.name,
+    note: have.has(c.slug) ? "on the fan" : coming.has(c.slug) ? "on its way" : [c.campaign, ...(c.where || []).slice(-1)].filter(Boolean).join(" · ") || c.kind,
+    cls: have.has(c.slug) ? "ok" : "",
+    button: have.has(c.slug) || coming.has(c.slug) ? "" : `<button class="btn" data-send="${escapeHtml(c.slug)}">Send</button>` })).join("")
+    || `<p class="note">Nothing matches “${escapeHtml(query)}”</p>`;
+}
+const readyOnFan = () => new Set(fanClips.clips.filter(c => c.state === "ready").map(c => c.slug));
+const onTheWay = () => new Set([...fanClips.queue, fanClips.sending]);
+
+async function sendToFan(slugs) {
+  const result = await api("fan/prepare", { slugs });
+  if (!result) return;
+  toast(!result.queued ? "Already on the fan" : !result.connected ? "They'll be sent when the fan is connected"
+    : result.paused ? "They'll be sent after the fight" : `Sending ${plural(result.queued, "clip")} to the fan`);
+  loadFanClips();
+}
+$("#prep-search")?.addEventListener("input", renderPrepResults);
+$("#prep-list")?.addEventListener("click", () => sendToFan([...new Set(state.encounter.order.map(c => c.slug))]));
+$("#prep-cancel")?.addEventListener("click", () => api("fan/prepare/cancel"));
+$("#fan-view")?.addEventListener("click", event => {
+  const { send, unqueue, remove } = event.target.dataset;
+  if (send) sendToFan([send]);
+  if (unqueue) api("fan/prepare/cancel", { slug: unqueue });
+  if (remove) {
+    const clip = fanClips.clips.find(c => c.file === remove);
+    cleanFan({ files: [remove] }, `Remove ${clip.name} from the fan?\n\n` + (clip.slug && library[clip.slug]
+      ? "The library isn't touched: it's sent again when it's needed." : "The tracker can't bring this one back."));
+  }
+});
 async function cleanFan(body, question) {
   if (!confirm(question)) return;
   const result = await api("fan/cleanup", body);
@@ -1630,12 +1805,13 @@ if (view === "character" || view === "monster") {
   $(`#panel-${view === "character" ? "monster" : "character"}`).remove();
   $(".popout")?.remove();
   $("#upload-view").remove();
+  $("#fan-view").remove();
   document.title = view === "character" ? "Characters" : "Monsters";
 }
 
 loadLibrary().then(() => {
   connect();
-  if (location.hash === "#upload" && !view) showTab("upload");
+  if (["#upload", "#fan"].includes(location.hash) && !view) showTab(location.hash.slice(1));
 });
 </script>
 </body>

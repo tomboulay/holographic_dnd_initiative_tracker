@@ -77,6 +77,15 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
   every campaign. Moving with 📁 needs clips stored on the Pi; with Google Drive storage, move
   the files in the Drive folder instead.
 
+**Getting the fan ready before the session** (Fan tab, with the HD42 fan)
+- **On the fan** lists every clip the fan holds, which one is playing, and any that are out of date, duplicates or
+  not from this tracker. **Remove** takes one off (between fights).
+- **Get ready for the session** sends clips ahead of time, so nobody waits in the fight. Set up the initiative list and press
+  **Send everyone in the list**, or search and press **Send** for creatures who may turn up later. On the Upload tab, tick
+  **Also put them on the fan** to send new files straight on.
+- Clips go one after another, about 30-60 seconds each. You can close the page. During a fight the queue waits, because the
+  fan can't change turns while it receives a clip. Restarting the tracker empties the queue.
+
 **Deleting a character**
 - 📁 on the character's card, then **Delete…**, removes their MP4 (with its thumbnail and `.json`) from the
   library and from the fan. Take them out of the fight first.
@@ -445,7 +454,7 @@ deletes from it:
 - above `max_clips` (200), the least recently shown monsters.
 
 Characters, the between-fights clip and anyone in the list stay. Only the fan's copy goes, so a monster is uploaded
-again the next time a fight needs it. The Upload tab shows how full the fan is, and **Clean up now** also removes every
+again the next time a fight needs it. The **Fan** tab shows how full the fan is, and **Clean up now** there also removes every
 monster that isn't in the list. Clips put there with the Holoscope app are only removed if you press their own button.
 `clean_up: false` turns the automatic part off, and it's always off if you use `slots.json`, which counts positions on
 the fan. The fan deletes by position, so the tracker checks its list after each one and stops if anything is unexpected.
@@ -598,7 +607,8 @@ NetworkManager can interfere with this. If it does, set
 `/api/dm/login {passcode, create}`, `/api/dm/logout`, `/api/dm/private {on}`, `/api/campaign {slug, campaign}` (move a character; `""` = no campaign),
 `/api/character/delete {slug}` (header `X-Upload-Password` if one is set),
 `/api/fan/test {slug? | slot?}`, `/api/fan/resync {slot}`, `/api/fan/release`, `/api/fan/claim`, `GET /api/fan/device`,
-`GET /api/fan/clips`, `/api/fan/cleanup {monsters, unrecognized}`;
+`GET /api/fan/clips`, `/api/fan/cleanup {monsters, unrecognized, files?}`,
+`/api/fan/prepare {slugs}` (send clips ahead of time), `/api/fan/prepare/cancel {slug?}`;
 `GET /api/state`, `/api/library`, `/api/fan/status`; WebSocket `/ws`.
 A creature's slug is `monster/<file name without .mp4>`, or `character/<campaign>/<name>`.
 
