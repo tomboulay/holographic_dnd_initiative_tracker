@@ -111,8 +111,10 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
   greyed out and **Next / Prev skip it**, also in the monitor's "Next:" line. A dead **character**
   is struck through but **keeps its turn** for death saves. It's per combatant: Goblin 2 can die
   while Goblin 1 fights on. A monster killed on its own turn keeps the turn until you press Next.
-- Double-click a row to jump to that turn. Drag a row back to a roster, or
-  click ×, to remove it. If the active creature is removed, the turn passes on.
+- **Double-click a row, or a card in either roster, to see its clip** in a pop-up. Only your browser shows it: the
+  fan and monitor carry on. For a row, **Jump to this turn** in the pop-up makes it that combatant's turn. Close it
+  with <kbd>Esc</kbd> or a click outside; <kbd>Space</kbd> doesn't change turns while it's open.
+- Drag a row back to a roster, or click ×, to remove it. If the active creature is removed, the turn passes on.
 - **End Fight** (called **Clear** before the fight starts; click twice) ends the fight and
   empties the list. The monitor plays the between-fights clip if you
   have one, otherwise it goes black. The fan can play it too (see `idle: clip` in
@@ -613,7 +615,7 @@ curl -X POST http://<pi>:8000/api/next
 ```
 
 A pedal or button that acts as a keyboard needs no API: set it to press <kbd>Space</kbd> with the tracker's
-**Initiative** tab open, in front, and the cursor not in a text box. While **DM only** is on,
+**Initiative** tab open, in front, with no pop-up open and the cursor not in a text box. While **DM only** is on,
 `/api/next` and `/api/prev` need the DM's sign-in (`/api/dm/login`, then send its cookie).
 
 Everything else the page does is available too. Requests are `POST` unless marked otherwise, and `?` means optional:

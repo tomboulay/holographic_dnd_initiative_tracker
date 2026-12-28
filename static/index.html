@@ -217,6 +217,12 @@
                  color: var(--text); font: inherit; }
   dialog .err { color: var(--monster); font-size: 13px; min-height: 20px; margin: 6px 0; }
   dialog .up-row { justify-content: flex-end; }
+  #clip-dialog { width: min(92vw, 78vh); max-width: none; }
+  #clip-dialog h3 { overflow-wrap: anywhere; }
+  #clip-box { position: relative; aspect-ratio: 1; background: #000; border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
+  #clip-box video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  #clip-note { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; margin: 0; text-align: center; }
+  .row, .card { touch-action: manipulation; }          /* a double tap opens the clip instead of zooming */
 
   /* ---------- upload view ---------- */
   #upload-view { flex: 1; display: grid; grid-template-columns: minmax(380px, 1.6fr) minmax(260px, .9fr); gap: 14px;
@@ -330,7 +336,7 @@
     </div>
     <div class="dm-note" id="dm-note" hidden></div>
     <ol class="init-list" id="init-list"></ol>
-    <div class="foot hint">Drag to reorder · drag back to a roster to remove · double-click to jump to a turn</div>
+    <div class="foot hint">Drag to reorder · drag back to a roster to remove · double-click to see the clip</div>
   </section>
 
   <section class="panel" id="panel-monster" data-kind="monster">
@@ -424,6 +430,12 @@
 <div id="asleep" role="button" hidden><b>Asleep</b>
   <span>Nobody has used the tracker for a while, so the fan and monitor are off.</span>
   <span>Click or press any key to wake them. The fight is just as you left it.</span></div>
+<dialog id="clip-dialog" aria-labelledby="clip-title">
+  <h3 id="clip-title"></h3>
+  <div id="clip-box"><p id="clip-note"></p></div>
+  <div class="up-row"><button class="btn" id="clip-jump">Jump to this turn</button>
+    <button class="btn primary" id="clip-close" autofocus>Close</button></div>
+</dialog>
 <dialog id="dm-dialog">
   <form id="dm-form" method="dialog">
     <h3 id="dm-title"></h3>
@@ -492,7 +504,7 @@ addEventListener("keydown", event => {
 }, true);
 function renderAsleep() {
   $("#asleep").hidden = !state.asleep;
-  if (state.asleep && $("#dm-dialog").open) $("#dm-dialog").close();      // it would sit on top of the cover
+  if (state.asleep) document.querySelectorAll("dialog[open]").forEach(d => d.close());      // they would sit on top of the cover
 }
 
 /* ======================================================================
@@ -984,6 +996,7 @@ $("#dm-out")?.addEventListener("click", async () => {
    ====================================================================== */
 function renderInitiative() {
   renderDM();
+  renderClipJump();
   const list = $("#init-list");
   if (!list) return;    // pop-out roster window
   const { order, active_index, round } = state.encounter;
@@ -1133,9 +1146,51 @@ list?.addEventListener("click", event => {
     if (combatant) api("dead", { uid, dead: !combatant.dead });
   }
 });
-list?.addEventListener("dblclick", event => {
-  const row = event.target.closest(".row");
-  if (row && !locked() && !event.target.matches("input, button")) api("activate", { uid: row.dataset.uid });
+
+/* Double-click a card or a row: its clip in a pop-up, in this browser only. */
+let clipUid = null;               // the combatant, when opened from the initiative list
+const clipDialog = $("#clip-dialog");
+function openClip(slug, title, uid = null) {
+  clipUid = uid;
+  $("#clip-title").textContent = title;
+  $("#clip-box video")?.remove();
+  const url = library[slug]?.video_url;
+  $("#clip-note").textContent = url ? "Loading…" : "No clip for this one";
+  if (url) {
+    const video = Object.assign(document.createElement("video"), { autoplay: true, loop: true, muted: true, playsInline: true });
+    video.addEventListener("loadeddata", () => { if (video.isConnected) $("#clip-note").textContent = ""; });
+    video.addEventListener("error", () => {
+      if (!video.isConnected) return;      // closed, or another clip opened since
+      video.remove();
+      $("#clip-note").textContent = "Couldn't play this clip";
+    });
+    video.src = url;
+    $("#clip-box").append(video);
+  }
+  renderClipJump();
+  if (!clipDialog.open) clipDialog.showModal();
+}
+/** Jumping is for whoever runs the fight, and only while that combatant is waiting for its turn. */
+function renderClipJump() {
+  $("#clip-jump").hidden = locked() || clipUid === state.active_uid || !state.encounter.order.some(c => c.uid === clipUid);
+}
+clipDialog.addEventListener("close", () => {
+  const video = $("#clip-box video");
+  if (video) { video.remove(); video.removeAttribute("src"); video.load(); }      // stop downloading
+});
+clipDialog.addEventListener("click", event => {        // a click outside the box closes it
+  const box = clipDialog.getBoundingClientRect();
+  if (event.target === clipDialog && (event.clientX < box.left || event.clientX > box.right ||
+      event.clientY < box.top || event.clientY > box.bottom)) clipDialog.close();
+});
+$("#clip-close").addEventListener("click", () => clipDialog.close());
+$("#clip-jump").addEventListener("click", () => { api("activate", { uid: clipUid }); clipDialog.close(); });
+document.addEventListener("dblclick", event => {
+  if (event.target.closest("input, button")) return;
+  const row = event.target.closest("#init-list .row"), card = event.target.closest(".card");
+  const combatant = row && state.encounter.order.find(c => c.uid === row.dataset.uid);
+  if (combatant) openClip(combatant.slug, combatant.label, combatant.uid);
+  else if (card) openClip(card.dataset.slug, library[card.dataset.slug]?.name || "");
 });
 
 /* ======================================================================
@@ -1245,7 +1300,7 @@ clearButton.addEventListener("click", () => {
 });
 
 document.addEventListener("keydown", event => {
-  if (event.target.matches("input, textarea") || $("#dm-dialog").open) return;
+  if (event.target.matches("input, textarea") || document.querySelector("dialog[open]")) return;
   if (event.key === "/") {
     event.preventDefault();
     if (currentTab !== "fight") showTab("fight");
