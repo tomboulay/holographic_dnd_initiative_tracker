@@ -76,7 +76,10 @@
   .group-title { font: 600 11px var(--sans); letter-spacing: .8px; text-transform: uppercase; color: var(--muted);
                  margin: 6px 0 8px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 9px; margin-bottom: 12px; }
-  .more { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 0 4px; }
+  .pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); }
+  .pager[hidden] { display: none; }
+  .pager .btn { padding: 6px 10px; font-size: 13px; white-space: nowrap; }
+  .where-page { color: var(--muted); font-size: 12px; text-align: center; min-width: 0; overflow-wrap: anywhere; }
 
   .card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
           cursor: grab; user-select: none; position: relative; transition: transform .1s, border-color .15s; }
@@ -326,6 +329,8 @@
     <div class="searchbar"><input class="search" placeholder="Search characters…" autocomplete="off" spellcheck="false"></div>
     <div class="search-status"></div>
     <div class="roster" data-kind="character"></div>
+    <div class="pager" hidden><button class="btn" data-turn="-1" title="Previous page">‹ Back</button>
+      <span class="where-page"></span><button class="btn" data-turn="1" title="Next page">Next page ›</button></div>
   </section>
 
   <section class="panel" id="panel-initiative">
@@ -345,6 +350,8 @@
     <div class="searchbar"><input class="search" placeholder="Search monsters…  (try “3 goblin”)" autocomplete="off" spellcheck="false"><kbd>/</kbd></div>
     <div class="search-status"></div>
     <div class="roster" data-kind="monster"></div>
+    <div class="pager" hidden><button class="btn" data-turn="-1" title="Previous page">‹ Back</button>
+      <span class="where-page"></span><button class="btn" data-turn="1" title="Next page">Next page ›</button></div>
   </section>
 </main>
 
@@ -452,11 +459,12 @@
    Basics
    ====================================================================== */
 const view = new URLSearchParams(location.search).get("view");   // "character" | "monster" | null
-const RESULT_LIMIT = 120;     // cards rendered per roster at once; keeps 1000+ libraries snappy
+const PAGE_SIZE = 120;        // cards per roster page; keeps 1000+ libraries snappy
 let library = {};             // slug -> creature
 let searchIndex = { character: [], monster: [] };
 let state = { encounter: { order: [], active_index: null, round: 0 }, active_uid: null, recent: [] };
-const highlighted = { character: 0, monster: 0 };
+const highlighted = { character: 0, monster: 0 };      // position on the page
+const page = { character: 0, monster: 0 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c =>
@@ -546,7 +554,7 @@ function chooseCampaign(choice) {
   campaignChoice = choice;
   if (choice === ALL_CAMPAIGNS) localStorage.removeItem("holo.campaign");
   else localStorage.setItem("holo.campaign", choice);
-  highlighted.character = 0;
+  highlighted.character = page.character = 0;
   renderCampaignPick();
   renderRoster("character");
 }
@@ -590,6 +598,7 @@ addEventListener("storage", event => {
   if (event.key !== "holo.campaign") return;
   campaignChoice = event.newValue || ALL_CAMPAIGNS;
   if (campaignChoice !== ALL_CAMPAIGNS && campaignChoice !== NO_CAMPAIGN) newCampaigns.add(campaignChoice);
+  highlighted.character = page.character = 0;
   renderCampaignPick();
   renderRoster("character");
 });
@@ -792,14 +801,18 @@ function renderRoster(kind) {
   const inWhat = kind === "character" && campaignChoice !== ALL_CAMPAIGNS
     ? (campaignChoice === NO_CAMPAIGN ? " without a campaign" : ` in ${escapeHtml(campaignChoice)}`) : "";
   const grouped = kind === "character" && !query && campaignChoice === ALL_CAMPAIGNS && campaignNames().length > 0;
-  highlighted[kind] = Math.min(highlighted[kind], Math.max(results.length - 1, 0));
+  const pages = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
+  page[kind] = Math.min(page[kind], pages - 1);
+  const first = page[kind] * PAGE_SIZE;
+  const shown = results.slice(first, first + PAGE_SIZE);
+  highlighted[kind] = Math.min(highlighted[kind], Math.max(shown.length - 1, 0));
 
   $(".count", panel).textContent = total.toLocaleString();
   let html = "";
 
   if (!query) {
     const recent = state.recent.map(slug => library[slug]).filter(c => c && c.kind === kind && inCampaign(c)).slice(0, 12);
-    if (recent.length) {
+    if (recent.length && !page[kind]) {
       html += `<div class="group-title">Recently used</div><div class="grid">${
         recent.map(c => cardHtml(c, "", false)).join("")}</div>`;
     }
@@ -808,13 +821,12 @@ function renderRoster(kind) {
   } else if (!results.length) {
     status.innerHTML = `No ${kind}s${inWhat} match “${escapeHtml(text)}”`;
   } else {
-    const top = results[highlighted[kind]];
+    const top = shown[highlighted[kind]];
     status.innerHTML = `${results.length.toLocaleString()} match${results.length === 1 ? "" : "es"}` +
       (fuzzy ? " (close spellings)" : "") +
       ` · <kbd>Enter</kbd> adds <b>${count > 1 ? `${count} × ` : ""}${escapeHtml(top.name)}</b>`;
   }
 
-  const shown = results.slice(0, RESULT_LIMIT);
   if (grouped) {                    // all campaigns: one group per campaign folder
     for (const name of [...campaignNames(), ""]) {
       const members = shown.filter(c => (c.campaign || "") === name);
@@ -825,16 +837,31 @@ function renderRoster(kind) {
   } else {
     html += `<div class="grid">${shown.map((c, i) => cardHtml(c, query, !!query && i === highlighted[kind])).join("")}</div>`;
   }
-  if (results.length > RESULT_LIMIT) {
-    html += `<div class="more">Showing ${RESULT_LIMIT} of ${results.length.toLocaleString()} — keep typing to narrow</div>`;
-  }
   if (!total) html = everyone && inWhat
     ? `<div class="hint">No characters${inWhat} yet. Upload clips into it (Upload tab), or use 📁 on a
        character under “All campaigns” to move it here.</div>`
     : `<div class="hint">No clips found in media/${kind}s/</div>`;
   roster.innerHTML = html;
   roster.dataset.results = JSON.stringify(shown.map(c => c.slug));
+  roster.dataset.pages = pages;
+  const pager = $(".pager", panel);
+  pager.hidden = pages === 1;
+  $(".where-page", pager).textContent = `Page ${page[kind] + 1} of ${pages}` +
+    (query || !shown.length ? "" : ` · ${shown[0].name} – ${shown.at(-1).name}`);      // A–Z: where this page is
+  $('[data-turn="-1"]', pager).disabled = page[kind] === 0;
+  $('[data-turn="1"]', pager).disabled = page[kind] === pages - 1;
   $(".card.highlight", roster)?.scrollIntoView({ block: "nearest" });
+}
+
+/** Go to another page, if there is one; `highlight` is the card to highlight there. */
+function turnPage(kind, by, highlight = 0) {
+  const roster = $(`#panel-${kind} .roster`), to = page[kind] + by;
+  if (to < 0 || to >= Number(roster.dataset.pages)) return false;
+  page[kind] = to;
+  highlighted[kind] = highlight;
+  roster.scrollTop = 0;
+  renderRoster(kind);
+  return true;
 }
 
 function renderRosters() { renderRoster("character"); renderRoster("monster"); }
@@ -852,7 +879,7 @@ let searchTimer;
 document.addEventListener("input", event => {
   if (!event.target.classList.contains("search")) return;
   const kind = event.target.closest(".panel").dataset.kind;
-  highlighted[kind] = 0;
+  highlighted[kind] = page[kind] = 0;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => renderRoster(kind), 60);   // light debounce for fast typists
 });
@@ -868,7 +895,10 @@ document.addEventListener("keydown", event => {
 
   const move = delta => {
     event.preventDefault();
-    highlighted[kind] = Math.max(0, Math.min(slugs.length - 1, highlighted[kind] + delta));
+    const to = highlighted[kind] + delta;
+    if (to >= slugs.length && turnPage(kind, 1)) return;
+    if (to < 0 && turnPage(kind, -1, PAGE_SIZE - 1)) return;
+    highlighted[kind] = Math.max(0, Math.min(slugs.length - 1, to));
     renderRoster(kind);
   };
   if (!parseQuery(input.value).text.trim()) {
@@ -878,8 +908,8 @@ document.addEventListener("keydown", event => {
   if (event.key === "ArrowDown") move(columns);
   else if (event.key === "ArrowUp") move(-columns);
   else if (event.key === "ArrowRight" && input.selectionStart === input.value.length) move(1);
-  else if (event.key === "ArrowLeft" && input.selectionStart === input.value.length && highlighted[kind] > 0) move(-1);
-  else if (event.key === "Escape") { input.value = ""; highlighted[kind] = 0; renderRoster(kind); }
+  else if (event.key === "ArrowLeft" && input.selectionStart === input.value.length && highlighted[kind] + page[kind] > 0) move(-1);
+  else if (event.key === "Escape") { input.value = ""; highlighted[kind] = page[kind] = 0; renderRoster(kind); }
   else if (event.key === "Enter") {
     event.preventDefault();
     const slug = slugs[highlighted[kind]];
@@ -898,6 +928,8 @@ document.addEventListener("click", event => {
     const slug = addButton.closest(".card").dataset.slug;
     api("add", { slug }).then(result => result && toast(`Added ${library[slug].name}`));
   }
+  const turn = event.target.closest(".pager [data-turn]");
+  if (turn) turnPage(turn.closest(".panel").dataset.kind, Number(turn.dataset.turn));
   const popout = event.target.closest(".popout");
   if (popout) {
     const kind = popout.closest(".panel").dataset.kind;

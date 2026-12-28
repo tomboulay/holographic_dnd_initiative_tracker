@@ -64,7 +64,8 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
   Goblin 1–4 in one go (maximum 20).
 - **Or drag** any card to an exact spot in the initiative list, or tap **+** on
   a card. Dragging also works from a roster popped out into its own window (⧉).
-- An empty search shows **Recently used** first, then everything A–Z. Cards
+- An empty search shows **Recently used** first, then everything A–Z, 120 to a page: **Next page ›** and
+  **‹ Back** under the list turn the pages, and it says which names the page covers. Cards
   show **×N** when that creature is already in the fight.
 
 **Campaigns** (Characters panel)
