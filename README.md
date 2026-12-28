@@ -1,6 +1,6 @@
 # Holo Initiative
 
-![Holo Initiative's tracker page with nine numbered features: search and drag, hologram or monitor, one-tap turns, live on the fan, initiative scores, marking combatants dead, characters by campaign, safe uploads, and portrait screens](docs/features.png)
+![Holo Initiative's tracker page with twelve numbered features: search and drag, hologram or monitor, one-tap turns, live on the fan, initiative scores, marking combatants dead, characters by campaign, safe uploads, portrait screens, getting clips onto the fan before the session, DM only, and automatic clean-up and sleep](docs/features.png)
 
 A drag-and-drop D&D initiative tracker running on a Raspberry Pi. Whoever's
 turn it is appears on a [Holofex HoloXG2C 42 cm hologram fan](https://holofex.com/en-us/products/holoxg2c-42cm-cover)
@@ -11,7 +11,10 @@ fan converts it itself, and the monitor shows it as it is. The header's **Displa
 picks where each turn plays, and **↻ Screen** turns the HDMI picture for a monitor in portrait.
 Characters can be grouped into **campaigns** for different groups playing at the same table, and
 **💀** marks a combatant dead: dead monsters lose their turns, dead characters keep theirs for
-death saves. New clips can be added from the **Upload** tab. Clips can live
+death saves. New clips can be added from the **Upload** tab, and the **Fan** tab shows which clips
+the fan holds and sends more before the session, so nobody waits for them in the fight.
+**🔓 DM only** hides the DM's preparations from players, and the fan and monitor go to sleep
+when nobody has used the tracker for 4 hours. Clips can live
 on the Pi or in **Google Drive** and other clouds (see [Clips in Google Drive](#clips-in-google-drive)).
 
 **Hardware it was built for**
@@ -78,6 +81,9 @@ that plays between fights. Add your own square MP4s to `media/monsters/` and
   the files in the Drive folder instead.
 
 **Getting the fan ready before the session** (Fan tab, with the HD42 fan)
+
+![The Fan tab: on the left, the clips on the fan with their pictures and when each was last used; on the right, a search box to send more, and three clips on their way with a progress bar](docs/fan-tab.png)
+
 - **On the fan** lists every clip the fan holds, which one is playing, and any that are out of date, duplicates or
   not from this tracker. **Remove** takes one off (between fights).
 - **Get ready for the session** sends clips ahead of time, so nobody waits in the fight. Set up the initiative list and press
@@ -628,7 +634,7 @@ A creature's slug is `monster/<file name without .mp4>`, or `character/<campaign
 Built with the help of [Claude Opus 5.5](https://www.anthropic.com/claude) by Anthropic, used
 through Claude Code for design, code, testing on the Pi and documentation.
 
-**Miniatures shown in the features graphic:** characters created with
+**Miniatures shown in the pictures above:** characters created with
 [HeroForge](https://www.heroforge.com), monsters created by mz4250
 ([patreon.com/mz4250](https://www.patreon.com/mz4250)).
 
@@ -644,6 +650,6 @@ this project is unofficial and ships no game content.
 ## License
 
 MIT, see [LICENSE](LICENSE). This covers the code, the documentation and
-`media/static/magical_mote_1024.mp4`, but not the miniatures pictured in `docs/features.png`,
+`media/static/magical_mote_1024.mp4`, but not the miniatures pictured in `docs/features.png` and `docs/fan-tab.png`,
 which belong to their creators (see [Credits](#credits)).
 
