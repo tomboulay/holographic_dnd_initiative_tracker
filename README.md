@@ -605,6 +605,19 @@ NetworkManager can interfere with this. If it does, set
 
 ## API (for a foot pedal, Stream Deck, or scripts)
 
+The main use is other ways to advance through the initiative order without touching the tracker page: a foot
+pedal, a Stream Deck button or a script that sends `POST /api/next` (or `/api/prev` to go back):
+
+```bash
+curl -X POST http://<pi>:8000/api/next
+```
+
+A pedal or button that acts as a keyboard needs no API: set it to press <kbd>Space</kbd> with the tracker's
+**Initiative** tab open, in front, and the cursor not in a text box. While **DM only** is on,
+`/api/next` and `/api/prev` need the DM's sign-in (`/api/dm/login`, then send its cookie).
+
+Everything else the page does is available too. Requests are `POST` unless marked otherwise, and `?` means optional:
+
 `POST /api/next`, `/api/prev` (optional `{client, seen: {active_uid, round}}` ignores a press for a turn that has already moved), `/api/clear`, `/api/sort`,
 `/api/add {slug, count?, position?, initiative?}`, `/api/move {uid, position}`,
 `/api/remove {uid}`, `/api/dead {uid, dead}`, `/api/initiative {uid, initiative}`, `/api/activate {uid}`,
