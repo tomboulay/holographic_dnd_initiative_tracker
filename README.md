@@ -273,16 +273,16 @@ to the clip's.
 
 ## Clips in Google Drive
 
-Keep the whole library (1000+ renders) in Google Drive. Your Mac publishes into
+Keep the whole library (1000+ renders) in Google Drive. Your laptop publishes into
 it, and the Pi lists it, downloads clips as they're needed, and keeps a local
 cache. Any cloud rclone supports works the same way (Dropbox, OneDrive, Box,
 S3/B2, a NAS over SFTP…). Only the remote name changes.
 
 ```
-Mac: Blender renders ── tools/publish_clips.py ──> Google Drive: DnD/Holograms/
-                                                  ├─ characters/  Lyra Moonwhisper.mp4 + .jpg
-                                                  ├─ monsters/    Adult Red Dragon.mp4 + .jpg (+ .json)
-                                                  └─ idle.mp4
+Laptop: Blender renders ── tools/publish_clips.py ──> Google Drive: DnD/Holograms/
+                                                     ├─ characters/  Lyra Moonwhisper.mp4 + .jpg
+                                                     ├─ monsters/    Adult Red Dragon.mp4 + .jpg (+ .json)
+                                                     └─ idle.mp4
 
 Pi:  rclone lists the folder every 15 min
      a clip joins a fight ──> download to cloud_cache/ ──> fan
@@ -302,7 +302,7 @@ Pi:  rclone lists the folder every 15 min
   still plays, the chip turns amber (**☁ offline**), and a clip never downloaded shows
   an error toast. Tip: build tonight's encounters while online. Their clips stay cached.
 
-**1. Publish from your Mac** (`brew install ffmpeg rclone`)
+**1. Publish from your laptop** (needs ffmpeg and rclone; with Homebrew: `brew install ffmpeg rclone`)
 ```bash
 python3 tools/publish_clips.py --kind monster ~/Renders/monsters --to "gdrive:DnD/Holograms"
 python3 tools/publish_clips.py --kind character ~/Renders/party  --to "gdrive:DnD/Holograms"
@@ -316,7 +316,7 @@ python3 tools/publish_clips.py --kind character ~/Renders/party  --to "gdrive:Dn
 - Already uploaded clips straight from Blender? They work as they are. Run
   `tools/build_thumbnails.py --download --upload` on the Pi once to give them thumbnails.
   For that, the Pi's remote needs full `drive` scope, not read-only.
-- For the Mac's own rclone remote, run `rclone config` once and create a `gdrive`
+- For the laptop's own rclone remote, run `rclone config` once and create a `gdrive`
   remote with scope `1` (drive), letting it open the browser.
 - Polar strips (a `_polar` name or a 1600×384-style frame) are skipped with a note, the same
   as on the Upload tab.
@@ -326,10 +326,10 @@ python3 tools/publish_clips.py --kind character ~/Renders/party  --to "gdrive:Dn
 bash tools/setup_cloud.sh                       # or --folder "Your/Drive Folder"
 ```
 It installs rclone and walks you through Google sign-in. The Pi has no browser, so you
-approve on your Mac with one pasted command. It then checks the folder and prints the
+approve on your laptop with one pasted command. It then checks the folder and prints the
 `storage:` block for `config.yaml`. Choose full `drive` access if you'll use the
 tracker's **Upload** tab with cloud storage. Read-only is enough if you only publish
-from your Mac. Then `sudo systemctl restart holo-initiative`.
+from your laptop. Then `sudo systemctl restart holo-initiative`.
 
 Notes:
 - **Your own Google client ID** (optional, recommended for 1000+ files): rclone's shared
@@ -597,7 +597,7 @@ NetworkManager can interfere with this. If it does, set
 | `tools/discover_fan.py` | Finds what the fan offers over USB or Wi-Fi and prints matching config |
 | `tools/join_fan_wifi.sh` | Joins the fan's Wi-Fi on wlan0 without taking over the Pi's internet route |
 | `tools/prepare_fan_storage.py` | Loads a session's clips onto the fan's card in order and writes `slots.json` |
-| `tools/publish_clips.py` | Mac: name, remux and thumbnail square renders, upload to Drive (or a synced folder) |
+| `tools/publish_clips.py` | Laptop: name, remux and thumbnail square renders, upload to Drive (or a synced folder) |
 | `tools/setup_cloud.sh` | Pi: install rclone, Google sign-in, check the folder, print the config |
 | `tools/build_thumbnails.py` | Thumbnail pre-build; `--download --upload` backfills cloud thumbnails |
 | `tools/harden_pi.sh` | Pi: turn off unused services, security-only automatic updates (`--check` to just look) |
